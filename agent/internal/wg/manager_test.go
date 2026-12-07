@@ -5,6 +5,7 @@ package wg
 import (
 	"errors"
 	"net"
+	"reflect"
 	"testing"
 )
 
@@ -68,5 +69,49 @@ func TestResolveEndpointLookupError(t *testing.T) {
 	}
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("expected wrapped lookup error, got %v", err)
+	}
+}
+
+func TestIPCHasHandshake(t *testing.T) {
+	state := "private_key=redacted\npublic_key=redacted\nlast_handshake_time_sec=1787443200\nlast_handshake_time_nsec=1\n"
+	if !ipcHasHandshake(state) {
+		t.Fatal("expected a positive handshake timestamp to be accepted")
+	}
+}
+
+func TestIPCHasHandshakeRejectsMissingInvalidAndZeroTimestamps(t *testing.T) {
+	for _, state := range []string{
+		"public_key=redacted\n",
+		"last_handshake_time_sec=0\n",
+		"last_handshake_time_sec=invalid\n",
+	} {
+		if ipcHasHandshake(state) {
+			t.Fatalf("unexpected handshake in state %q", state)
+		}
+	}
+}
+
+func TestRestoreSystemTunnelRemovesTemporaryEndpointRoute(t *testing.T) {
+	var commands [][]string
+	manager := &Manager{
+		endpointRoute: "192.0.2.10/32",
+		endpointSaved: []string{"192.0.2.10 via 192.0.2.1 dev eth0 metric 50"},
+		ipCommand: func(arguments ...string) error {
+			commands = append(commands, append([]string(nil), arguments...))
+			return nil
+		},
+	}
+
+	manager.restoreSystemTunnel()
+
+	want := [][]string{
+		{"route", "del", "192.0.2.10/32"},
+		{"route", "replace", "192.0.2.10", "via", "192.0.2.1", "dev", "eth0", "metric", "50"},
+	}
+	if !reflect.DeepEqual(commands, want) {
+		t.Fatalf("restore commands = %#v, want %#v", commands, want)
+	}
+	if manager.endpointRoute != "" || manager.endpointSaved != nil {
+		t.Fatal("endpoint route state was not cleared")
 	}
 }

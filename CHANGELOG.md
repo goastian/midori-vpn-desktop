@@ -2,6 +2,151 @@
 
 All notable MidoriVPN Desktop changes are documented here.
 
+## v2.0.0 - Unreleased
+
+Major Release with a verified WireGuard transport contract, native Go 1.27 agent, and hardened Linux RPM package.
+
+- Refresh Node 24.22.3/npm 12.2.2, Vue/Router/Pinia/i18n, Vite 8.3.8/Vitest
+  5.1, compatible lint/type tooling and the Fedora 44 RPM builder image.
+- Refresh JWX, D-Bus, WireGuard and compatible Go transitives; align
+  Govulncheck 1.9, Syft 1.57.1 and verified CI Action pins. Preserve the
+  network-only privilege model and deliberately pinned QUIC/MASQUE pair.
+- Refreshed the supported Node 24 UI toolchain to ESLint Vue 10.11.0,
+  happy-dom 21.0.4, TypeScript-ESLint 8.70.0 and Vite 8.3.5.
+- Align CI Staticcheck with the pinned local 2026.2.2 release so it can read
+  Go 1.27 export data; retain all agent analysis and security gates.
+
+### Security
+
+- Update Vue I18n and the development dependency tree (cross-spawn, minimatch
+  and TypeScript-ESLint) to address the dependency audit findings.
+- Align packaged OIDC defaults with the public MidoriVPN application and its
+  JWKS endpoint; preserve operator configuration precedence, PKCE and the
+  loopback callback.
+- Rotate the unavailable RPM signing identity to a new pinned primary/signing
+  subkey, reject inactive or unavailable signing keys, and support protected
+  noninteractive signing without changing the operator's global RPM settings.
+- Restrict signed RPM Actions builds to the approved public release environment;
+  use only a signing-subkey export and remove the isolated private keyring.
+- Restrict agent grants and startup to network-only capabilities; harden
+  private runtime session files and use internally generated RPC tokens.
+  Direct system-resolver writes are disabled: DNS currently requires
+  systemd-resolved managing `/etc/resolv.conf`, not broader privileges.
+- Disable mesh/exit-node activation and hide sharing controls for the MVP,
+  including when old preferences requested automatic sharing.
+- Bind tray Disconnect to the current connection identity and rearm parent
+  supervision after executing a capability-enabled agent. Declare portable
+  RPM helper dependencies and make OpenVPN/strongSwan optional.
+- Use `vpn.astian.org` by default, refresh patched Go build dependencies and
+  narrow the AppArmor profile to match the network-only permission model.
+- Updated `vue-i18n` to 11.4.17, removing high-severity `@intlify` advisories
+  where `escapeParameter` did not fully prevent XSS through translation
+  message parameters, including via `srcdoc` and mixed named/list arguments.
+- Updated `vite` to 8.3.5 and `vitest`/`@vitest/coverage-v8` to 5.0.5,
+  removing high-severity `vite`/`launch-editor` advisories and a moderate
+  `@vitest/mocker` code-injection advisory, all development-only.
+- Updated `happy-dom` to 21.0.4, removing high-severity SSRF and incomplete
+  code-execution-fix advisories in the Vitest DOM test environment.
+- Added `glob` and `minimatch` overrides (14.0.3 / 11.0.3) to the transitive
+  ESLint/TypeScript-ESLint toolchain, removing a high-severity `source-map-js`
+  event-loop denial-of-service advisory pulled in via `vue` and moderate
+  `glob`/`minimatch` denial-of-service advisories, all development-only.
+
+- Added a repository-local AGPL-3.0-or-later license, private vulnerability
+  reporting policy and contribution guide; public status now distinguishes
+  implemented source, artifact-specific certification and pending release
+  gates.
+
+- Permission changes now refresh global security warnings immediately, clear
+  stale permission connection errors and use the capable agent's private
+  nftables path without probing firewalld or opening a redundant PolicyKit
+  dialog.
+- Server choices and settings controls are now fully keyboard-operable and
+  expose switch, selection, status and alert semantics to assistive technology.
+  Focus remains visible throughout the dashboard, and all six locales share a
+  tested message-key contract without silent English fallbacks.
+- Desktop startup now shows localized loading and recovery states instead of
+  silently abandoning initialization when the local snapshot is delayed. A
+  guarded retry restores one event subscription without duplicating listeners,
+  timers or cleanup work.
+- Empty destinations, Mesh peers and device certificates now share a clear
+  accessible presentation. Disabled connection and startup controls explain
+  their unmet dependency in all six languages, while an active tunnel always
+  keeps its Disconnect action available during permission-state transitions.
+- Removed the abandoned Tauri/Rust and non-Linux Desktop targets. The active
+  client now contains only the Linux Go agent, Qt tray and authenticated Vue
+  loopback UI; RPM icons and PolicyKit resources live under neutral packaging
+  paths.
+- Desktop signing now requires the annotated release tag, a protected signing
+  environment and the exact established OpenPGP primary/signing-subkey
+  fingerprints before the RPM build is allowed to begin.
+- RPM release preparation now pins its verification environment, checks the
+  signature against an isolated trust database, and emits SPDX, provenance and
+  checksums before retaining private build evidence for review.
+- Core API failures now carry their stable code through the native agent, and
+  the Vue client localizes quota and rate-limit failures by code rather than
+  backend prose.
+- Linux x86_64 RPM is the sole Desktop artifact; non-Linux client sources and
+  build targets are no longer part of the release tree.
+- The RPM now declares AGPL-3.0-or-later licensing, publisher, homepage and descriptive metadata; its rootless build workspace is cleared of non-Linux binary artifacts before packaging.
+- The Linux RPM serves the Vue application from the authenticated loopback Go
+  agent and contains only the native Go, Qt and Vue runtime.
+- A Qt 6 tray integration opens that same Vue dashboard, avoiding a second Linux interface. OAuth uses one browser tab: dashboard, Authentik, loopback callback, then dashboard again with the per-tab local session restored.
+- The packaged agent carries the public PKCE identity used by MidoriVPN Control, so normal installations do not require an Authentik configuration file or client secret.
+- Auto-Mesh recognizes Core's `origin_country_unavailable` degraded state, stops retrying permanent failures, and reports the condition in the Vue dashboard instead of logging once per minute forever.
+- Device certificate private keys are generated as ECDSA P-256 keys in the agent, stored only in Secret Service and submitted to Core exclusively as CSRs. Invalid or unpersistable enrollments fail closed and are revoked.
+- Settings now lists active OpenVPN/IKEv2 device certificates and lets people revoke an old device securely when their plan limit is reached. The agent prevents revoking a certificate used by a live tunnel, removes matching local credentials after revocation, and localizes the complete workflow.
+- Opening Settings now refreshes server capabilities explicitly, so newly
+  certified transports no longer remain disabled behind the five-minute agent
+  cache. Local RPC validates the refresh and certificate-management routes
+  with strict UUID handling.
+- The Linux agent includes a real OpenVPN 2.7 adapter with an AEAD-only TLS 1.3 profile, certificate-name validation, handshake detection, DNS/kill-switch integration, runtime credential cleanup and mandatory DCO interface verification. Availability remains gated by each server's current health and explicit certification.
+- The Linux agent includes a private strongSwan 6 client for IKEv2 EAP-TLS. It reuses the device-owned certificate, creates an isolated VICI runtime and XFRM interface, loads `swanctl.conf` and credentials explicitly from that private directory, validates the gateway DNS identity, and integrates assigned IP, DNS, kill switch, counters and deterministic cleanup without creating a persistent system profile.
+- The private IKE client now launches `charon-systemd`, avoiding the global `/run/strongswan/charon.pid` used by a host daemon. Child capabilities are prepared fail-closed and a bounded stderr diagnostic tail exposes both startup and handshake failures without allowing daemon output to grow memory indefinitely.
+- IKEv2 now uses the initiator-side `auth = eap` contract, pins `SWANCTL_DIR` to the private runtime credential tree and selects the device certificate by its exact subject DN. This avoids interpreting the API's URI identity as an incompatible strongSwan `KEY_ID` and then sending an empty client-certificate message.
+- IKEv2 full-tunnel routing now installs a temporary throw route for every resolved gateway address. Encrypted outer packets therefore continue through the physical route instead of looping back into the XFRM interface; teardown removes every exception deterministically.
+- IKEv2 now resolves the gateway before starting strongSwan, pins the handshake and kill-switch scope to that literal address, and installs its physical-route exclusions before CHILD_SA creation. Full-tunnel policy can no longer capture a late DNS lookup and strand an otherwise successful EAP-TLS session.
+- The Linux OpenVPN client now resolves the distribution path `/usr/sbin/openvpn` explicitly, so KDE and other graphical sessions work even when their user `PATH` intentionally excludes administrative binaries.
+- WireGuard full-tunnel teardown now removes its temporary endpoint `/32` route and restores any route that existed before connection, preventing stale host-route state after disconnect or failed setup.
+- Explicit WireGuard connections now allow a bounded 15-second handshake
+  window so normal protocol retransmissions can complete. Smart Auto retains
+  its 1.5-second primary attempt before falling back to WSS or MASQUE.
+- MASQUE now supplies the implicit HTTPS port `443` to the QUIC dialer when a standards-compliant URI template omits it, allowing external CONNECT-UDP sessions to start correctly.
+- The Qt tray now follows the lifecycle of its owned agent, so closing MidoriVPN from the Vue dashboard cannot leave an orphaned desktop shell running.
+- Device-certificate validation accepts only the subsecond precision loss inherent to X.509 time encoding, while continuing to reject material expiry mismatches.
+- Settings exposes explicit OpenVPN and IKEv2 choices only for already healthy/certified server capabilities. Smart Auto intentionally remains limited to the WireGuard family, whose candidates share the same handshake and fallback contract.
+- The Qt shell enforces one Desktop/tray instance, prioritizes the packaged MidoriVPN icon, localizes tray actions from the selected UI language, and reuses the active dashboard when launched again.
+- Permission elevation restarts the agent in background mode and reconnects the existing dashboard instead of opening another browser tab. The single permission prompt now requires the complete network and DNS capability set.
+- Settings removes internal agent ports and duplicated startup cards, localizes the transport strategy, shows only the selected transport explanation, and greys out transports that no healthy server advertises.
+- The agent persists the original resolver state before changing `/etc/resolv.conf`, restores it after an unclean prior exit, and receives `SIGTERM` when its owning Qt shell disappears.
+- Privileged Linux child processes now receive only their required ambient capabilities: nftables firewall rules, OpenVPN, NAT cleanup/iptables fallback and resolver immutability no longer lose the agent's file capabilities across `exec`.
+- Active tunnels now carry an opaque per-connection identity. Disconnect requests must name that identity and an explicit user action, preventing stale dashboard state from terminating a newer tunnel. Settings refreshes preserve the active transport, rejected disconnects no longer produce an optimistic false-off state, and local logs distinguish user disconnects, server switches, logout and process shutdown.
+
+### Build and validation
+
+- Desktop tooling and RPM builders use exact Node 24.20.0, Go 1.27.0 and Fedora
+  44 image digests.
+- RPM builds use Node 24.20.0 and npm 12.0.2 inside a rootless multistage builder; an incompatible Node 22 build is rejected rather than distributed.
+- The packaged status UI reads its local RPC and proxy ports from the agent response instead of embedding them in the Vue view.
+
+### Major Changes
+- **Go 1.27 Native Agent**: Compilación y ejecución nativa sobre Go 1.27 para la gestión del kernel WireGuard (`wg0`).
+- **Shell Linux local**: interfaz Vue servida por el agente Go en loopback y
+  bandeja Qt 6 nativa.
+- **Empaquetado RPM Blindado para openSUSE Tumbleweed**: Scripts de post-instalación y desinstalación (`postinst`, `prerm`) estrictos con aislamiento Polkit y AppArmor en modo complain.
+- **WSS autenticado y verificable**: WireGuard puede usar un relay WSS con token efímero ligado a usuario, dispositivo y servidor; solo se ofrece cuando el servidor lo anuncia explícitamente.
+- **MASQUE RFC 9298 real**: el agente usa HTTP/3 CONNECT-UDP, TLS 1.3 y datagramas QUIC para transportar WireGuard, con MTU y ruta pública específicos.
+- **Smart con handshakes reales**: la selección automática prueba WireGuard, WSS y MASQUE por prioridad y solo acepta un transporte después del handshake WireGuard.
+- **Protocolos honestos**: OpenVPN e IKEv2 solo aparecen con capacidad saludable y certificada, y ambos completan un handshake nativo real antes de declarar conexión.
+- **Código simulado retirado**: Se eliminaron los adaptadores internos no conectados de OpenVPN DCO, IKEv2, MASQUE, TLS ofuscado, selector Smart y benchmarks estimados; ya no pueden confundirse con soporte de producción.
+- **Seguridad de agente**: el token local es obligatorio en todas las compilaciones; se retiró el build tag de bypass de desarrollo y se corrigió el cierre concurrente de relays.
+
+## Archived releases
+
+The entries below describe the source and packaging that shipped in their
+respective versions. References to Tauri, Rust, AppImage or non-Linux targets
+are historical and are not supported by 2.0.0.
+
 ## v1.1.5 - MidoriVPN Desktop 1.1.5
 
 Patch release for Linux desktop permission recovery and release-pipeline

@@ -24,7 +24,7 @@ describe('error helpers', () => {
     expect(parsed.titleKey).toBe('errors.authOriginRejected.title')
   })
 
-  it('detects legacy origin rejection payloads', () => {
+  it('detects nested origin rejection payloads', () => {
     expect(isAuthOriginRejected('502 Bad Gateway: {"error":"auth: api error 403: {\\"ok\\":false,\\"error\\":\\"origin not allowed\\"}"}')).toBe(true)
   })
 
@@ -67,5 +67,20 @@ describe('error helpers', () => {
     const parsed = parseAppError(raw)
     expect(parsed.category).toBe('tun_permission')
     expect(parsed.action).toBe('grant_caps')
+  })
+
+  it('localizes structured certificate management errors by stable code', () => {
+    const inUse = '{"error":"Desconecta la VPN.","code":"ERR_CERTIFICATE_IN_USE"}'
+    const cleanup = '{"error":"No se pudo retirar.","code":"ERR_LOCAL_CREDENTIAL_DELETE_FAILED"}'
+
+    expect(toErrorMessage(inUse)).toBe('Disconnect the VPN before revoking this device certificate.')
+    expect(toErrorMessage(cleanup)).toBe('The certificate was revoked, but its local credential could not be removed.')
+  })
+
+  it('localizes backend failures from their stable code instead of prose', () => {
+    expect(toErrorMessage('{"ok":false,"error":"quota text may change","code":"device_limit_reached"}'))
+      .toBe('Device limit reached. Revoke an older certificate in Settings → Device certificates, then try again.')
+    expect(toErrorMessage('api error 429 [rate_limited]: slow down'))
+      .toBe('Too many connection requests. Please wait a moment.')
   })
 })

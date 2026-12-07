@@ -9,8 +9,10 @@
     "close": "Close"
   },
   "agent": {
+    "starting": "Loading the local VPN service…",
     "restarting": "Reconnecting agent… Please wait.",
-    "failed": "Agent unavailable. Restart the application."
+    "failed": "The local VPN service could not be reached.",
+    "retry": "Try again"
   },
   "security": {
     "copyAndClose": "Copy and dismiss"
@@ -24,9 +26,16 @@
     "mode": "Mode: {mode}"
   },
   "errors": {
+    "meshCountryUnavailable": "Your origin country could not be determined temporarily. Mesh was not enabled; try again later.",
     "capsApplyFailed": "Could not apply permissions. Run the command manually as root.",
     "capsVerifyFailed": "Permissions were applied, but the agent could not verify them.",
     "capsRevertFailed": "Could not revoke permissions. Run \"sudo setcap -r /usr/local/bin/midorivpn-agent\" manually.",
+    "deviceNameActive": "A device with this name is already connected.",
+    "deviceLimitReached": "Device limit reached. Revoke an older certificate in Settings → Device certificates, then try again.",
+    "certificateInUse": "Disconnect the VPN before revoking this device certificate.",
+    "certificateLocalCleanup": "The certificate was revoked, but its local credential could not be removed.",
+    "tooManyRequests": "Too many connection requests. Please wait a moment.",
+    "serverFull": "The selected server is full or inactive.",
     "meshFirewallWarning": "Mesh is active, but firewall configuration failed: {warning}",
     "dnsPermission": {
       "title": "DNS permissions required",
@@ -58,16 +67,34 @@
     }
   },
   "server": {
+    "automatic": "Automatic server",
+    "automaticHint": "Lowest measured latency with safe failover",
+    "automaticActive": "Automatic · {server}",
     "switching": "Switching server…",
     "loading": "Loading servers…",
     "empty": "No servers available",
+    "emptyHint": "No healthy VPN servers or Mesh exit peers are available yet.",
+    "choose": "Choose a VPN server or Mesh peer",
     "meshName": "Mesh · {ip}"
   },
   "vpn": {
     "connected": "Connected",
     "disconnected": "Disconnected",
     "connect": "Connect",
-    "disconnect": "Disconnect"
+    "disconnect": "Disconnect",
+    "blocked": {
+      "signIn": "Sign in to choose a server and connect.",
+      "permissions": "Enable system permissions before starting a VPN connection.",
+      "noDestination": "No available VPN server or Mesh exit peer can be selected."
+    },
+    "phases": {
+      "preparing": "Preparing connection…",
+      "authenticating": "Preparing secure credentials…",
+      "negotiating": "Negotiating tunnel…",
+      "protecting": "Enabling leak protection…",
+      "reconnecting": "Recovering connection safely…",
+      "disconnecting": "Disconnecting…"
+    }
   },
   "stats": {
     "server": "Server",
@@ -146,6 +173,7 @@
     "disabling": "Disabling mesh…",
     "peers": "Mesh Peers",
     "refresh": "Refresh list",
+    "noPeersTitle": "No Mesh peers available",
     "noPeers": "No peers connected. To route traffic through a peer, select it as a server in the VPN tab.",
     "port": "port {n}"
   },
@@ -159,6 +187,22 @@
     "meshAutoStartHint": "Recommended. Turns this device into a mesh peer once you sign in.",
     "autoStart": "Launch MidoriVPN at login",
     "autoStartHint": "Runs in tray when you log in (XDG autostart)",
+    "startMinimized": "Start minimized in the system tray",
+    "startMinimizedHint": "Keeps the dashboard closed at login when the desktop provides a system tray.",
+    "startMinimizedUnavailable": "Enable launch at login first.",
+    "permissionsRequired": "Enable system permissions from the VPN tab to use this option.",
+    "protocolTitle": "Connection protocol",
+    "protocolStrategy": "Transport selection strategy",
+    "protocolUnavailableShort": "Unavailable",
+    "protocolUnavailableHint": "This transport is not enabled and healthy on any available server. Ask your administrator to enable and certify it before selecting it.",
+    "protocols": {
+      "smart_auto": { "name": "Automatic (recommended)", "description": "Validates real handshakes and selects the best healthy transport automatically." },
+      "wireguard": { "name": "WireGuard", "description": "Fast native UDP tunnel for unrestricted networks." },
+      "wss": { "name": "WSS", "description": "TLS 443 fallback for networks that restrict direct VPN traffic." },
+      "masque": { "name": "MASQUE", "description": "HTTP/3 over UDP 443 for resilient, modern encapsulation." },
+      "openvpn": { "name": "OpenVPN", "description": "OpenVPN 2.7/DCO compatibility transport." },
+      "ikev2": { "name": "IKEv2", "description": "Native EAP-TLS transport for compatible networks." }
+    },
     "localPort": "Local port",
     "proxyPort": "Proxy port",
     "tokenStore": "Credential store",
@@ -172,7 +216,20 @@
     "revertErr": "Could not revoke.",
     "language": "Language",
     "languageHint": "Interface language. Takes effect immediately.",
-    "unknown": "Unknown"
+    "unknown": "Unknown",
+    "certificates": {
+      "title": "Device certificates",
+      "hint": "OpenVPN and IKEv2 use one certificate per device. Revoke an old device here when your plan limit is reached.",
+      "loading": "Loading certificates…",
+      "empty": "No active device certificates.",
+      "thisDevice": "This device",
+      "expires": "Expires {date}",
+      "revoke": "Revoke",
+      "revoking": "Revoking…",
+      "confirm": "Revoke the certificate for {device}? That device will lose OpenVPN and IKEv2 access.",
+      "revoked": "Certificate revoked. A slot is now available for another device.",
+      "revokedThisDevice": "This device certificate was revoked and removed locally. It will enroll again when you reconnect."
+    }
   },
   "quit": {
     "label": "Quit MidoriVPN",

@@ -6,40 +6,23 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 
 	"github.com/goastian/midorivpn-agent/internal/auth"
 	"github.com/goastian/midorivpn-agent/internal/caps"
+	"github.com/goastian/midorivpn-agent/internal/httpx"
 	"github.com/goastian/midorivpn-agent/internal/logredact"
 )
 
-// oauthCallbackURI is the localhost redirect_uri the agent listens on. The
-// concrete URL is now resolved from the layered config
-// (cfg.AuthentikRedirectURI). The constant is kept for callers that need a
-// stable default (path is fixed by Authentik client registration).
-const oauthCallbackURI = "http://127.0.0.1:7071/oauth/callback"
-
-// redirectURI returns the configured redirect URI, falling back to the
-// hardcoded default when config is empty (should not happen post-Load).
+// redirectURI returns the mandatory configured loopback redirect URI.
 func (s *Server) redirectURI() string {
-	if s.cfg.AuthentikRedirectURI != "" {
-		return s.cfg.AuthentikRedirectURI
-	}
-	return oauthCallbackURI
-}
-
-func getEnvOrDefault(key, def string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return def
+	return s.cfg.AuthentikRedirectURI
 }
 
 func generateRandom(n int) (string, error) {
@@ -129,9 +112,27 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 // GET /oauth/callback?code=...&state=...
 func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	setLocalSecurityHeaders(w)
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 
 	code := r.URL.Query().Get("code")
 	oauthState := r.URL.Query().Get("state")
+
+	if errParam := r.URL.Query().Get("error"); errParam != "" {
+		s.oauthMu.Lock()
+		delete(s.pendingOAuth, oauthState)
+		s.oauthMu.Unlock()
+		if r.Header.Get("Accept") == "application/json" {
+			writeJSON(w, map[string]any{"ok": false, "error": errParam})
+		} else {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			fmt.Fprint(w, `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>MidoriVPN</title></head><body style="background:#020617;color:#f8fafc;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;"><div style="text-align:center;padding:2rem;background:#0f172a;border-radius:1rem;"><h3>Inicio de sesión cancelado</h3><p style="color:#94a3b8;">Puedes cerrar esta pestaña.</p></div></body></html>`)
+		}
+		return
+	}
 
 	s.oauthMu.Lock()
 	now := time.Now()
@@ -143,7 +144,11 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	s.oauthMu.Unlock()
 
 	if !ok || code == "" || now.After(entry.expiresAt) {
-		http.Error(w, "invalid state or missing code", http.StatusBadRequest)
+		if r.Header.Get("Accept") == "application/json" {
+			writeStructuredError(w, http.StatusBadRequest, "invalid_state", "invalid state or missing code")
+		} else {
+			http.Error(w, "invalid state or missing code", http.StatusBadRequest)
+		}
 		return
 	}
 	verifier := entry.verifier
@@ -157,31 +162,55 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		"client_id":     {s.authentikClientID},
 		"code_verifier": {verifier},
 	}
-	if s.authentikClientSecret != "" {
-		form.Set("client_secret", s.authentikClientSecret)
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL,
 		strings.NewReader(form.Encode()))
 	if err != nil {
-		http.Error(w, "token exchange failed", http.StatusInternalServerError)
+		if r.Header.Get("Accept") == "application/json" {
+			writeStructuredError(w, http.StatusInternalServerError, "token_exchange_failed", "token exchange failed")
+		} else {
+			http.Error(w, "token exchange failed", http.StatusInternalServerError)
+		}
 		return
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := s.authHTTPClient.Do(req)
 	if err != nil {
-		slog.Error("oauth: token exchange HTTP error", "err", err)
-		http.Error(w, "token exchange failed", http.StatusBadGateway)
+		slog.Error("oauth: token exchange HTTP error", "operation", "authentik_token_exchange", "code", "transport_failed")
+		if r.Header.Get("Accept") == "application/json" {
+			writeStructuredError(w, http.StatusBadGateway, "token_exchange_http_error", "token exchange failed")
+		} else {
+			http.Error(w, "token exchange failed", http.StatusBadGateway)
+		}
 		return
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, readErr := httpx.ReadBody(resp.Body, httpx.MaxResponseBytes)
+	if readErr != nil {
+		code := "response_read_failed"
+		responseBytes := 0
+		if errors.Is(readErr, httpx.ErrResponseTooLarge) {
+			code = "response_too_large"
+			responseBytes = httpx.MaxResponseBytes + 1
+		}
+		slog.Warn("oauth: token exchange response rejected", "operation", "authentik_token_exchange", "code", code, "status", resp.StatusCode, "response_bytes", responseBytes)
+		if r.Header.Get("Accept") == "application/json" {
+			writeStructuredError(w, http.StatusBadGateway, "token_exchange_invalid_response", "token exchange failed")
+		} else {
+			http.Error(w, "token exchange failed", http.StatusBadGateway)
+		}
+		return
+	}
 
 	if resp.StatusCode != http.StatusOK {
-		slog.Warn("oauth: token exchange non-200", "status", resp.StatusCode, "body", logredact.Body(body))
-		http.Error(w, fmt.Sprintf("token exchange: %d", resp.StatusCode), http.StatusBadGateway)
+		slog.Warn("oauth: token exchange non-200", "operation", "authentik_token_exchange", "code", "provider_rejected", "status", resp.StatusCode, "response_bytes", len(body))
+		if r.Header.Get("Accept") == "application/json" {
+			writeStructuredError(w, http.StatusBadGateway, "token_exchange_rejected", fmt.Sprintf("token exchange: %d", resp.StatusCode))
+		} else {
+			http.Error(w, fmt.Sprintf("token exchange: %d", resp.StatusCode), http.StatusBadGateway)
+		}
 		return
 	}
 
@@ -192,7 +221,11 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		IDToken      string `json:"id_token"`
 	}
 	if err := json.Unmarshal(body, &tok); err != nil {
-		http.Error(w, "invalid token response", http.StatusInternalServerError)
+		if r.Header.Get("Accept") == "application/json" {
+			writeStructuredError(w, http.StatusInternalServerError, "invalid_token_payload", "invalid token response")
+		} else {
+			http.Error(w, "invalid token response", http.StatusInternalServerError)
+		}
 		return
 	}
 
@@ -213,6 +246,9 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 
 	// Trigger mesh activation in background unless the user opted out.
 	go func() {
+		if !meshAvailable {
+			return
+		}
 		if s.settings != nil && s.settings.Get().Mesh.StartDisabled {
 			return
 		}
@@ -227,13 +263,19 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	// Reply with a blank page that immediately closes itself. The desktop app
-	// learns of the new auth state through the SSE relay, so the browser tab
-	// has no further purpose. If the browser refuses programmatic close
-	// (common for tabs the user opened), the page stays visually blank.
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'")
-	fmt.Fprint(w, `<!DOCTYPE html><html><head><meta charset="utf-8"><title></title></head><body><script>window.close();</script></body></html>`)
+	writeOAuthSuccess(w, r, username)
+}
+
+func writeOAuthSuccess(w http.ResponseWriter, r *http.Request, username string) {
+	if r.Header.Get("Accept") == "application/json" {
+		writeJSON(w, map[string]any{"ok": true, "message": "logged_in", "username": username})
+		return
+	}
+
+	// Return the same browser tab to the local dashboard with an HTTP redirect.
+	// The per-tab agent token remains in sessionStorage and never appears in the
+	// callback URL, response body, process arguments or persistent storage.
+	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 // jwtEmail extracts email / preferred_username / sub from the id_token payload.
@@ -272,13 +314,16 @@ func (s *Server) fetchUsername(ctx context.Context, accessToken string) string {
 		return ""
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := s.authHTTPClient.Do(req)
 	if err != nil {
-		slog.Warn("oauth: userinfo request failed", "err", err)
+		slog.Warn("oauth: userinfo request failed", "operation", "authentik_userinfo", "code", "transport_failed")
 		return ""
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	body, err := httpx.ReadBody(resp.Body, httpx.MaxResponseBytes)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return ""
+	}
 	var info struct {
 		Email             string `json:"email"`
 		PreferredUsername string `json:"preferred_username"`

@@ -1,0 +1,24 @@
+/*
+ * Polkit JS rule — MidoriVPN firewall management
+ *
+ * Firewall changes require administrator authentication from an active local
+ * desktop session. Polkit may cache the authorization for that session, but
+ * no user or remote session receives unconditional firewall control.
+ *
+ * Installed to: /etc/polkit-1/rules.d/org.astian.midorivpn.rules
+ */
+polkit.addRule(function(action, subject) {
+    // Unconditionally approve firewalld zone/interface management and ufw rule
+    // changes triggered by the MidoriVPN mesh interface (wg0) coming up/down.
+    if (action.id === "org.fedoraproject.FirewallD1.config" ||
+        action.id.indexOf("org.fedoraproject.FirewallD1.config.") === 0 ||
+        action.id === "org.fedoraproject.FirewallD1.manage" ||
+        action.id.indexOf("org.fedoraproject.FirewallD1.manage.") === 0 ||
+        action.id.indexOf("com.ubuntu.pkexec.ufw") === 0) {
+        if (subject.active && subject.local) {
+            return polkit.Result.AUTH_ADMIN_KEEP;
+        }
+    }
+
+    return polkit.Result.NOT_HANDLED;
+});

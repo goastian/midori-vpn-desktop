@@ -1,29 +1,64 @@
 /**
  * agent.ts — typed client for the local Go agent at localhost:7071.
  *
- * HTTP calls (GET/POST/DELETE) go through the Tauri Rust commands
- * (agent_get / agent_post / agent_delete → reqwest) because direct
- * fetch from the WebView to http:// is blocked by Tauri's security model.
- *
- * Live events are relayed by Rust/Tauri so the WebView never receives the
- * ephemeral local RPC token.
+ * The browser dashboard receives the ephemeral token in a URL fragment,
+ * removes it immediately, and sends it only in authenticated same-origin
+ * request headers.
  */
 
-import { invoke } from '@tauri-apps/api/core'
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+let browserAgentToken = ''
+const browserTokenStorageKey = 'midorivpn.agent_token'
+
+function loadBrowserAgentToken(): void {
+  if (browserAgentToken) return
+  const hash = window.location.hash.replace(/^#/, '')
+  const fragment = new URLSearchParams(hash.includes('?') ? hash.slice(hash.indexOf('?') + 1) : hash)
+  browserAgentToken = fragment.get('agent_token') ?? ''
+  if (browserAgentToken) {
+    // OAuth leaves and later returns to this same local origin. Keep the
+    // per-agent token only for this browser tab so the dashboard can resume
+    // after the callback without opening another tab or exposing a query key.
+    sessionStorage.setItem(browserTokenStorageKey, browserAgentToken)
+    window.history.replaceState(null, '', window.location.pathname + window.location.search)
+  } else {
+    browserAgentToken = sessionStorage.getItem(browserTokenStorageKey) ?? ''
+  }
+}
+
+loadBrowserAgentToken()
 
 /**
- * Backwards-compatible no-op kept for callers that initialise the agent
- * client before subscribing. The RPC token now stays inside Rust/Tauri.
+ * Initialise the authenticated local session before subscribing. The RPC
+ * token stays in memory and this browser tab's session storage.
  */
 export async function initAgentToken(): Promise<void> {
-  return Promise.resolve()
+  loadBrowserAgentToken()
+  if (!browserAgentToken) {
+    throw new Error('local_ui_session_missing')
+  }
 }
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
+export type VPNTransportProtocol = 'wireguard' | 'wss' | 'masque' | 'openvpn' | 'ikev2'
+export type VPNRequestedProtocol = VPNTransportProtocol | 'smart_auto'
+export type VPNSelectionMode = 'automatic' | 'manual'
+export type VPNConnectionPhase =
+  | 'disconnected'
+  | 'preparing'
+  | 'authenticating'
+  | 'negotiating'
+  | 'protecting'
+  | 'reconnecting'
+  | 'connected'
+  | 'disconnecting'
+  | 'error'
+export type VPNDisconnectReason = 'user_request' | 'server_switch'
+
 export interface VPNStatus {
   connected: boolean
+  phase?: VPNConnectionPhase
+  connection_id?: string
   server_name: string
   server_id: string
   peer_id?: string
@@ -32,8 +67,12 @@ export interface VPNStatus {
   mesh_ip: string
   bytes_sent: number
   bytes_recv: number
-  active_protocol?: 'wireguard' | 'obfs_tls' | 'openvpn_dco' | 'masque_h3'
+  active_protocol?: VPNTransportProtocol
+  requested_protocol?: VPNRequestedProtocol
+  selection_mode?: VPNSelectionMode
   fallback_reason?: string
+  failover_from?: string
+  connection_ms?: number
 }
 
 export interface MeshStatus {
@@ -47,6 +86,8 @@ export interface MeshStatus {
   exit_node_port?: number
   exit_node_scheme?: string
   peers: MeshPeer[]
+	error_code?: string
+	last_error?: string
 }
 
 export interface ProtectionStatus {
@@ -76,6 +117,8 @@ export interface AgentSnapshot {
   auth: AuthStatus
   protection: ProtectionStatus
   security?: SecurityStatus
+  local_rpc?: { port: number }
+  local_proxy?: { port: number; active: boolean; upstream: string }
   kill_switch?: { active: boolean }
   dns_protected?: boolean
 }
@@ -90,15 +133,26 @@ export interface Server {
   name: string
   host: string
   endpoint: string
+  probe_url?: string
   location: string
   country_code: string
   wg_port: number
   public_key: string
   is_active: boolean
-  proxy_port: number
   supports_wireguard: boolean
   supports_proxy: boolean
   supports_mesh_exit: boolean
+	transports: TransportCapability[]
+}
+
+export interface TransportCapability {
+  protocol: VPNTransportProtocol | 'proxy'
+  host: string
+  port: number
+  enabled: boolean
+  priority?: number
+  health_status: 'unknown' | 'healthy' | 'degraded' | 'disabled'
+  metadata?: Record<string, unknown>
 }
 
 export interface ExitNode {
@@ -109,6 +163,21 @@ export interface ExitNode {
   supports_tcp: boolean
   supports_udp: boolean
   is_active: boolean
+}
+
+export interface DeviceCertificate {
+  id: string
+  device_id?: string | null
+  server_id: string
+  device_name: string
+  serial_number: string
+  public_key_sha256: string
+  not_before: string
+  not_after: string
+  revoked_at?: string | null
+  revocation_reason?: string | null
+  created_at: string
+  is_this_device: boolean
 }
 
 export type AgentEvent =
@@ -123,18 +192,167 @@ interface AgentRelayEvent {
   data: AgentSnapshot
 }
 
-// ── Tauri IPC helpers ─────────────────────────────────────────────────────────
+// ── Authenticated local RPC helpers ───────────────────────────────────────────
+
+async function browserRequest<T>(method: string, path: string, body?: unknown): Promise<T> {
+  loadBrowserAgentToken()
+  if (!browserAgentToken) throw new Error('local_ui_session_missing')
+  const response = await fetch(`/${path}`, {
+    method,
+    cache: 'no-store',
+    credentials: 'omit',
+    headers: {
+      'X-Agent-Token': browserAgentToken,
+      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  if (!response.ok) {
+    const message = (await response.text()).trim()
+    throw new Error(message || `agent_http_${response.status}`)
+  }
+  if (response.status === 204 || response.headers.get('Content-Length') === '0') {
+    return undefined as T
+  }
+  return response.json() as Promise<T>
+}
 
 async function get<T>(path: string): Promise<T> {
-  return invoke<T>('agent_get', { path })
+  return browserRequest<T>('GET', path)
 }
 
 async function post<T>(path: string, body?: unknown): Promise<T> {
-  return invoke<T>('agent_post', { path, body: body !== undefined ? JSON.stringify(body) : '{}' })
+  return browserRequest<T>('POST', path, body ?? {})
 }
 
 async function del<T>(path: string): Promise<T> {
-  return invoke<T>('agent_delete', { path })
+  return browserRequest<T>('DELETE', path)
+}
+
+export async function invokePlatform<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
+  switch (command) {
+    case 'security_check':
+      return browserRequest<T>('GET', 'system/security')
+    case 'agent_has_caps': {
+      const result = await browserRequest<{ granted: boolean }>('GET', 'system/capabilities')
+      return result.granted as T
+    }
+    case 'grant_agent_permissions':
+      return browserRequest<T>('POST', 'system/capabilities', { extended: false })
+    case 'grant_dns_protection_caps':
+      return browserRequest<T>('POST', 'system/capabilities', { extended: true })
+    case 'revert_agent_permissions':
+      return browserRequest<T>('DELETE', 'system/capabilities')
+    case 'restart_agent_cmd':
+      return browserRequest<T>('POST', 'app/restart', {})
+    case 'quit_app':
+      return browserRequest<T>('POST', 'app/quit', {})
+    case 'autostart_is_enabled': {
+      const result = await browserRequest<{ enabled: boolean }>('GET', 'system/autostart')
+      return result.enabled as T
+    }
+    case 'autostart_set':
+      return browserRequest<T>('POST', 'system/autostart', { enabled: Boolean(args.enabled) })
+    case 'open_oauth_url': {
+      const raw = String(args.url ?? '')
+      // The browser shell has a single working tab. Navigating it preserves
+      // the user journey: dashboard → Authentik → loopback callback → dashboard.
+      window.location.assign(raw)
+      return undefined as T
+    }
+    default:
+      throw new Error(`unsupported_browser_command:${command}`)
+  }
+}
+
+export async function listenPlatform<T>(
+  eventName: string,
+  callback: (event: { payload: T }) => void,
+): Promise<() => void> {
+  void eventName
+  void callback
+  return () => undefined
+}
+
+export async function revealPlatformWindow(): Promise<void> {
+  window.focus()
+}
+
+export async function minimizePlatformWindow(): Promise<void> {
+  return
+}
+
+export async function hidePlatformWindow(): Promise<void> {
+  window.close()
+}
+
+export async function startPlatformDragging(): Promise<void> {
+  return
+}
+
+async function relayBrowserEvents(signal: AbortSignal, dispatch: (payload: AgentRelayEvent) => void): Promise<void> {
+  loadBrowserAgentToken()
+  const response = await fetch('/events', {
+    cache: 'no-store',
+    credentials: 'omit',
+    headers: { 'X-Agent-Token': browserAgentToken },
+    signal,
+  })
+  if (!response.ok || !response.body) throw new Error(`agent_events_http_${response.status}`)
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  while (!signal.aborted) {
+    const { done, value } = await reader.read()
+    if (done) return
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
+    let boundary = buffer.indexOf('\n\n')
+    while (boundary >= 0) {
+      const frame = buffer.slice(0, boundary)
+      buffer = buffer.slice(boundary + 2)
+      let event = 'message'
+      const data: string[] = []
+      for (const line of frame.split('\n')) {
+        if (line.startsWith('event:')) event = line.slice(6).trim()
+        if (line.startsWith('data:')) data.push(line.slice(5).trimStart())
+      }
+      if (data.length > 0) {
+        dispatch({ event, data: JSON.parse(data.join('\n')) as AgentSnapshot })
+      }
+      boundary = buffer.indexOf('\n\n')
+    }
+  }
+}
+
+async function abortableDelay(signal: AbortSignal, duration: number): Promise<void> {
+  if (signal.aborted) return
+  await new Promise<void>((resolve) => {
+    const timeout = window.setTimeout(resolve, duration)
+    signal.addEventListener('abort', () => {
+      window.clearTimeout(timeout)
+      resolve()
+    }, { once: true })
+  })
+}
+
+async function relayBrowserEventsWithReconnect(
+  signal: AbortSignal,
+  dispatch: (payload: AgentRelayEvent) => void,
+  reportError: (error: unknown) => void,
+): Promise<void> {
+  let retryDelay = 250
+  while (!signal.aborted) {
+    try {
+      await relayBrowserEvents(signal, dispatch)
+      retryDelay = 250
+    } catch (error) {
+      if (signal.aborted) return
+      reportError(error)
+    }
+    await abortableDelay(signal, retryDelay)
+    retryDelay = Math.min(retryDelay * 2, 5_000)
+  }
 }
 
 // ── API ──────────────────────────────────────────────────────────────────────
@@ -146,7 +364,7 @@ export const agent = {
   /** Subscribe to Rust-relayed agent events; returns cleanup fn */
   subscribe(cb: (e: AgentEvent) => void): () => void {
     let stopped = false
-    let unlisten: UnlistenFn | null = null
+    let unlisten: (() => void) | null = null
 
     const dispatch = (payload: AgentRelayEvent) => {
       if (stopped) return
@@ -163,14 +381,11 @@ export const agent = {
       }
     }
 
-    listen<AgentRelayEvent>('agent://event', (event) => dispatch(event.payload))
-      .then((fn) => {
-        if (stopped) fn()
-        else unlisten = fn
-      })
-      .catch((e) => {
-        cb({ type: 'error', data: { message: String(e) } })
-      })
+    const controller = new AbortController()
+    unlisten = () => controller.abort()
+    void relayBrowserEventsWithReconnect(controller.signal, dispatch, (error) => {
+      if (!stopped) cb({ type: 'error', data: { message: String(error) } })
+    })
 
     return () => {
       stopped = true
@@ -187,11 +402,21 @@ export const agent = {
 
   servers: {
     list: () => get<Server[]>('servers'),
+    refresh: () => post<Server[]>('servers/refresh'),
+  },
+
+  certificates: {
+    list: () => get<DeviceCertificate[]>('certificates'),
+    revoke: (certificateId: string) => del<{ ok: boolean; local_credential_removed: boolean }>(`certificates/${encodeURIComponent(certificateId)}`),
   },
 
   vpn: {
-    connect: (server_id: string) => post<void>('vpn/connect', { server_id }),
-    disconnect: () => post<void>('vpn/disconnect'),
+    connect: (server_id: string, protocol = 'smart_auto', selection_mode: VPNSelectionMode = 'manual') =>
+      post<void>('vpn/connect', selection_mode === 'automatic'
+        ? { protocol, selection_mode }
+        : { server_id, protocol, selection_mode }),
+    disconnect: (connection_id: string, reason: VPNDisconnectReason) =>
+      post<void>('vpn/disconnect', { connection_id, reason }),
   },
 
   mesh: {
@@ -212,8 +437,7 @@ export const agent = {
 
   settings: {
     get: () => get<UserSettings>('settings'),
-    // Backend exposes the same handler under POST /settings so we can use
-    // the existing Tauri `agent_post` bridge here.
+    // Backend exposes the same handler under POST /settings.
     put: (s: UserSettings) => post<UserSettings>('settings', s),
   },
 
@@ -233,4 +457,6 @@ export interface DnsStatus {
 export interface UserSettings {
   mesh?: { start_disabled?: boolean }
   autostart?: { enabled?: boolean }
+  ui?: { start_minimized?: boolean; language?: string }
+  vpn?: { selection_mode?: VPNSelectionMode; manual_server_id?: string }
 }

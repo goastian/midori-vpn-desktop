@@ -1,73 +1,134 @@
-name: Release - Desktop Multi-Platform
+name: Build - approved signed Desktop RPM evidence
 
 on:
-  push:
-    tags:
-      - 'v*.*.*'
   workflow_dispatch:
+    inputs:
+      core_license_commit:
+        description: Exact 40-character Core commit containing the release license
+        required: true
+        type: string
+      confirm_signing:
+        description: Type sign-v2.0.0 to enter the protected signing gate
+        required: true
+        type: string
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: midorivpn-desktop-v2.0.0-signing
+  cancel-in-progress: false
 
 jobs:
-  build-tauri:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: 'linux'
-            os: 'ubuntu-22.04'
-          - platform: 'windows'
-            os: 'windows-latest'
-          - platform: 'macos'
-            os: 'macos-latest'
-
-    runs-on: ${{ matrix.os }}
+  validate-release-ref:
+    name: Validate the immutable release ref
+    runs-on: ubuntu-24.04
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - name: Checkout the selected ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: 22
-          cache: 'npm'
+          persist-credentials: false
+          fetch-depth: 0
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - name: Require the approved tag and explicit confirmation
+        env:
+          CONFIRM_SIGNING: ${{ inputs.confirm_signing }}
+          CORE_LICENSE_COMMIT: ${{ inputs.core_license_commit }}
+        run: |
+          set -Eeuo pipefail
+          test "$GITHUB_REPOSITORY" = "goastian/midori-vpn-desktop"
+          test "$GITHUB_REF" = "refs/tags/v2.0.0"
+          test "$CONFIRM_SIGNING" = "sign-v2.0.0"
+          test "$(node -p "require('./package.json').version")" = "2.0.0"
+          git tag --points-at HEAD | grep -Fx "v2.0.0"
+          test "$(git cat-file -t refs/tags/v2.0.0)" = "tag"
+          test "$(git rev-list -n 1 v2.0.0)" = "$GITHUB_SHA"
+          [[ "$CORE_LICENSE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+
+  build-signed-evidence:
+    name: Build and sign approved RPM evidence
+    needs: validate-release-ref
+    runs-on: ubuntu-24.04
+    environment:
+      name: release-signing
+    steps:
+      - name: Checkout the approved tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version: '1.26'
-          cache-dependency-path: agent/go.sum
+          persist-credentials: false
+          fetch-depth: 0
 
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+      - name: Require the environment signing switch
+        env:
+          RELEASE_SIGNING_ENABLED: ${{ vars.RELEASE_SIGNING_ENABLED }}
+        run: test "$RELEASE_SIGNING_ENABLED" = "true"
 
-      - name: Install Linux dependencies
-        if: matrix.platform == 'linux'
+      - name: Checkout the project license at an exact commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: goastian/midori-vpn-core
+          ref: ${{ inputs.core_license_commit }}
+          path: .release-license
+          sparse-checkout: LICENSE
+          persist-credentials: false
+
+      - name: Install rootless Podman and RPM signing tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev
+          sudo apt-get install -y gnupg jq podman rpm
 
-      - name: Install Node dependencies
-        run: npm ci
+      - name: Prepare an isolated private keyring
+        run: |
+          set -Eeuo pipefail
+          keyring="$(mktemp -d "$RUNNER_TEMP/midorivpn-rpm-signing.XXXXXX")"
+          chmod 0700 "$keyring"
+          printf 'GNUPGHOME=%s\n' "$keyring" >> "$GITHUB_ENV"
 
-      - name: Build Go Agent (Linux/macOS)
-        if: matrix.platform != 'windows'
-        working-directory: agent
-        run: go build -trimpath -ldflags="-s -w" -o ../src-tauri/binaries/midorivpn-agent ./cmd/agent || true
-
-      - name: Build Go Agent (Windows)
-        if: matrix.platform == 'windows'
-        working-directory: agent
-        run: go build -trimpath -ldflags="-s -w" -o ../src-tauri/binaries/midorivpn-agent.exe ./cmd/agent || true
-
-      - name: Build Tauri Application
-        uses: tauri-apps/tauri-action@v0
+      - name: Import the protected RPM signing subkey
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RPM_SIGNING_PRIVATE_KEY: ${{ secrets.RPM_SIGNING_PRIVATE_KEY }}
+          RPM_SIGNING_PASSPHRASE: ${{ secrets.RPM_SIGNING_PASSPHRASE }}
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          test -n "$RPM_SIGNING_PRIVATE_KEY"
+          test -n "$RPM_SIGNING_PASSPHRASE"
+          test -d "$GNUPGHOME"
+          key_file="$(mktemp "$RUNNER_TEMP/midorivpn-rpm-import.XXXXXX")"
+          trap 'rm -f -- "$key_file"' EXIT
+          printf '%s' "$RPM_SIGNING_PRIVATE_KEY" > "$key_file"
+          printf '%s\n' "$RPM_SIGNING_PASSPHRASE" |
+            gpg --batch --pinentry-mode loopback --passphrase-fd 0 --import "$key_file"
+
+      - name: Verify the exact trust identity before building
+        env:
+          RPM_SIGNING_KEY_ID: F848EF47481B45DA34469E6BAF9D3E9CF7E34163
+        run: bash scripts/check-rpm-signing-identity.sh
+
+      - name: Define the reproducible build epoch
+        run: echo "SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"
+
+      - name: Build signed RPM and release evidence
+        env:
+          MIDORIVPN_LICENSE_FILE: ${{ github.workspace }}/.release-license/LICENSE
+          RPM_SIGNING_KEY_ID: F848EF47481B45DA34469E6BAF9D3E9CF7E34163
+          RPM_SIGNING_PASSPHRASE: ${{ secrets.RPM_SIGNING_PASSPHRASE }}
+        run: bash scripts/build-rpm.sh
+
+      - name: Remove isolated private signing material
+        if: always()
+        run: |
+          set -Eeuo pipefail
+          if test -n "${GNUPGHOME:-}" && test -d "$GNUPGHOME"; then
+            gpgconf --homedir "$GNUPGHOME" --kill gpg-agent
+            rm -rf -- "$GNUPGHOME"
+          fi
+
+      - name: Retain signed evidence for release review
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: 'Midori VPN Desktop ${{ github.ref_name }}'
-          releaseBody: 'Release ${{ github.ref_name }} of Midori VPN Desktop client.'
-          releaseDraft: false
-          prerelease: false
+          name: midorivpn-desktop-2.0.0-signed-evidence
+          path: dist-packages/
+          if-no-files-found: error
+          retention-days: 14
+          include-hidden-files: false

@@ -1,227 +1,164 @@
-# MidoriVPN Desktop
+# MidoriVPN Desktop 2.0.0
 
-[![CI](https://github.com/goastian/midori-vpn-desktop/actions/workflows/ci.yml/badge.svg)](https://github.com/goastian/midori-vpn-desktop/actions/workflows/ci.yml)
+The 2.0 client is a native Linux Go 1.27 agent plus a Qt 6 tray integration. The dashboard is the same authenticated Vue UI served by the local agent at `127.0.0.1`, so the Linux experience matches the existing client instead of maintaining a second UI. It works across X11 and Wayland desktops, offers a tray menu when the desktop exposes one, and does not link GTK3 or WebKitGTK. Linux x86_64 RPM is the only supported release target.
 
-Cliente de escritorio para la red privada **MidoriVPN** (mesh + VPN), construido con **Tauri 2 + Vue 3** y un agente en **Go** que gestiona WireGuard, el mesh y los proxies locales.
+## Release status
 
-## Características
+| Category | Current state |
+|---|---|
+| Implemented | The Linux agent, Qt tray, authenticated loopback UI and listed native transports are present in source and covered by component checks. |
+| Certified | Principal-staging transport and RPM evidence exists for earlier candidate revisions; certification remains specific to that environment and exact artifact. |
+| Pending | 2.0.0 remains **Unreleased**. The final RPM must be rebuilt, signed and validated from the frozen release commit, and a new regional server remains a platform release gate. |
 
-- 🔐 **Login OAuth** seguro con Authentik — tokens cifrados en reposo con AES-GCM 256-bit.
-- 🌐 **Red mesh WireGuard** — conecta automáticamente los nodos tras el login.
-- 🛡️ **Hardening de seguridad en Linux** — integración con SELinux, AppArmor, firewalld/ufw y polkit.
-- 🚀 **Autostart XDG** — arranca con la sesión de escritorio en Linux.
-- 🖥️ **Multiplataforma** — Linux (DEB, RPM, AppImage), macOS (DMG, APP) y Windows (MSI, NSIS).
-- 🔄 **Refresh proactivo de tokens** — sin interrupciones de sesión.
+## Linux transports
 
-## Estado
+- Direct kernel WireGuard.
+- WireGuard over authenticated WSS.
+- WireGuard over authenticated RFC 9298 MASQUE/HTTP3 CONNECT-UDP.
+- Smart selection ordered by server priority and accepted only after a real WireGuard handshake.
+- OpenVPN 2.7 with an AEAD-only profile and mandatory verification that the established Linux interface uses DCO. It is exposed only for a server capability marked healthy.
+- IKEv2 EAP-TLS through a private strongSwan 6 client, with an isolated runtime,
+  XFRM interface, DNS/kill-switch integration and deterministic cleanup. It is
+  exposed only for a server capability marked healthy.
 
-- ✅ **Release candidate** — Login OAuth, VPN WireGuard, mesh y full-tunnel con hardening Linux.
-- 🔒 **Pre-release hardening** — CI/CD, empaquetado y permisos se validan antes de publicar.
+The client never invents endpoints or marks a requested protocol connected
+without its native handshake. Smart Auto intentionally selects only among the
+healthy WireGuard family (`wireguard`, `wss`, `masque`); OpenVPN and IKEv2 are
+explicit choices because they have different connection and recovery costs.
 
-## Estructura del repositorio
+## Security model
 
-```
-midorivpn-desktop/
-├── agent/              # Agente Go (WireGuard + mesh + RPC en 127.0.0.1:7071)
-├── src/                # Frontend Vue 3
-├── src-tauri/          # Wrapper Tauri (Rust)
-├── packaging/          # AppArmor, SELinux, autostart, scripts del paquete
-└── scripts/            # Helpers de build
-```
+- OAuth 2.0 Authorization Code + PKCE through the local agent.
+- Local RPC listens only on loopback and requires the per-session `X-Agent-Token` in every build.
+- Tokens use the OS secret service where available; permissions and degraded storage are visible to the UI.
+- WireGuard private keys are generated locally.
+- A UUID identifies the desktop installation across servers, protocols and reconnects. WireGuard, OpenVPN and IKEv2 send the same structured device identity to Core, and certificate credentials retain the returned Control `device_id`. The local UUID is stored with a random 32-byte key in `${XDG_STATE_HOME:-$HOME/.local/state}/midorivpn/device-identity.json`; the directory is mode `0700` and the file is mode `0600`, so normal RPM upgrades preserve it with the user's home state.
+- The active physical Wi-Fi or Ethernet MAC is processed only in memory. When available, the client derives a secondary `net-v1:` HMAC reference with the local key; the raw MAC and the derived reference are never stored locally, and changing adapters never rotates the installation UUID.
+- OpenVPN device keys are generated locally as ECDSA P-256 keys and persisted only in Secret Service. Core receives a CSR, never the private key; native client files exist only in the mode-`0700` user runtime directory and are removed on disconnect.
+- Kill switch, route pinning and DNS state are installed only for the selected endpoint and are restored on disconnect.
+- Before local tunnel teardown, the agent records the exact backend peer in `${XDG_STATE_HOME:-$HOME/.local/state}/midorivpn/pending-connection-cleanup.json`. The mode-`0600` atomic queue survives restarts and retains failed cleanup until the backend accepts its idempotent removal; it contains peer UUIDs, never keys or tokens. If the initial Connect response is ambiguous, the agent retries the same request with the same public key and accepts the existing durable session; definitive client errors are not retried. The local connect RPC has a 70-second operation budget and a slightly longer response deadline so this recovery path returns structured JSON instead of being cut off by the generic 30-second RPC limit.
+- WSS/MASQUE use short-lived tokens bound to the active peer and server.
 
-## Requisitos
+### MVP platform limits
 
-### Herramientas comunes (todas las plataformas)
+Mesh and exit-node sharing are unavailable in this release, including for
+previously saved preferences. The application does not start an exit proxy or
+enable sharing after login. The tray disconnects the current connection using
+its connection identity; quitting delegates ordered cleanup to the agent.
 
-- [Go](https://go.dev/dl/) ≥ 1.26.6
-- [Rust](https://rustup.rs/) (stable) + `cargo`
-- [Node.js](https://nodejs.org/) ≥ 22 + `npm`
+The agent accepts only `CAP_NET_ADMIN` and `CAP_NET_RAW`, never filesystem
+override or immutable-file capabilities, root or SUID. A package upgrade
+requires fresh network permission consent. DNS protection currently requires
+**systemd-resolved managing `/etc/resolv.conf`** and working per-link resolver
+authorization. Other resolver configurations fail closed; the application does
+not rewrite or lock the system resolver. Administrators must recover any stale
+resolver state left by an older release before connecting. Do not grant broader
+capabilities to work around an unsupported resolver.
 
-### Linux (DEB — Debian/Ubuntu)
+`XDG_RUNTIME_DIR` must be an absolute, user-owned directory with mode `0700`.
+RPC tokens are generated locally for each new session, not read from an
+environment variable; an in-process restart retains the protected session so
+the existing browser tab and tray can reconnect. These changes do not replace
+the installed PolicyKit, AppArmor, Secret Service and real-tunnel acceptance
+tests or independent review of the privileged networking surface.
 
-```bash
-sudo apt install libwebkit2gtk-4.1-dev libssl-dev libayatana-appindicator3-dev \
-                 librsvg2-dev policykit-1 build-essential curl wget file
-```
+## Public OIDC configuration
 
-### Linux (RPM — Fedora/RHEL/openSUSE)
+The packaged agent defaults to the public `midori-vpn` application at
+`accounts.astian.org`, with issuer `https://accounts.astian.org/`, JWKS at
+`/application/o/midori-vpn/jwks/` and client ID
+`60mBgw8BHTvKRPYVhDTJGoKEt30QYG3b7Sv0RFNd`. Authorization uses PKCE and
+`http://127.0.0.1:7071/oauth/callback`; no client secret is embedded.
 
-```bash
-# Fedora / RHEL
-sudo dnf install webkit2gtk4.1-devel openssl-devel libappindicator-gtk3-devel \
-                 librsvg2-devel polkit gcc gcc-c++ make
+Defaults do not replace existing configuration. Local `.env`/`config.env`,
+`/etc/midorivpn/config.env`, the per-user
+`${XDG_CONFIG_HOME:-$HOME/.config}/midorivpn/config.env` and finally process
+environment variables retain their precedence. Operators with historical
+`AUTHENTIK_*` overrides must review them explicitly; upgrading does not rewrite
+their files or migrate their saved sessions. Public discovery verification is
+not an installed-client login acceptance test.
 
-# openSUSE / SUSE
-sudo zypper install webkit2gtk4.1-devel libopenssl-devel libappindicator3-devel \
-                    librsvg2-devel polkit gcc gcc-c++ make
-```
+## Build and test
 
-### macOS
-
-Instala las Xcode Command Line Tools:
-
-```bash
-xcode-select --install
-```
-
-### Windows
-
-- [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) (componente MSVC)
-- [WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) (preinstalado en Windows 11)
-
-## Cómo compilar y probar
-
-### 1. Instalar dependencias del frontend
-
-```bash
-npm install
-```
-
-### 2. Compilar el agente Go
-
-```bash
-bash scripts/build-agent.sh host
-```
-
-Genera `agent/target/release/agent` (o `agent.exe` en Windows) — binario estático, stripped, listo para que Tauri lo empaquete como recurso.
-
-The agent build preserves MidoriVPN user data by default. For a clean local test that removes tokens, keystore data, and settings, run:
+The pinned rootless runner discovers this repository either below the Core
+checkout or beside it. Point `CORE_REPO` at Core with an absolute path, then run:
 
 ```bash
-RESET_MIDORIVPN_USER_DATA=1 bash scripts/build-agent.sh host
+CORE_REPO=/absolute/path/to/midori-vpn-core
+bash "$CORE_REPO/scripts/pod.sh" npm run check
+
+cd agent
+bash "$CORE_REPO/scripts/pod.sh" go test -race ./...
+bash "$CORE_REPO/scripts/pod.sh" go vet ./...
+bash "$CORE_REPO/scripts/pod.sh" staticcheck ./...
+bash "$CORE_REPO/scripts/pod.sh" govulncheck ./...
 ```
 
-El script local de AppImage puede descargar `appimagetool` y el runtime necesarios si no estan instalados en el sistema, para poder reempaquetar el `AppDir` generado por Tauri.
-
-> Para compilar para otras plataformas, usa uno de los targets disponibles: `linux-amd64`, `linux-arm64`, `darwin-arm64`, `darwin-amd64`, `windows-amd64` o `all`.
-
-### 3. Modo desarrollo (HMR)
+Build the signed RPM:
 
 ```bash
-npm run tauri:dev
+cd midori-vpn-desktop
+RPM_SIGNING_KEY_ID=<local-key-fingerprint> bash scripts/build-rpm.sh
 ```
 
-- Abre la ventana con Hot Module Replacement del frontend.
-- El agente Go se lanza automáticamente.
-- En Linux, las capacidades de red se conceden solo desde el modal de permisos de la app. El paquete no aplica `setcap` automáticamente.
+The builder compiles the Qt tray shell, the Go agent and the authenticated Vue loopback UI, creates the RPM and signs it. Output is written only to `dist-packages/`.
 
-### 4. Validar el frontend (typecheck + lint + tests + build)
+## Verify and install
 
 ```bash
-npm run check
+rpmkeys --checksig --verbose dist-packages/midori-vpn-2.0.0-1.x86_64.rpm
+sudo rpm --import dist-packages/RPM-GPG-KEY-midorivpn
+
+# openSUSE
+sudo zypper --no-refresh install ./dist-packages/midori-vpn-2.0.0-1.x86_64.rpm
+
+# Fedora family
+sudo dnf install ./dist-packages/midori-vpn-2.0.0-1.x86_64.rpm
 ```
 
-### 5. Build de release + paquetes
+Use the distribution package manager for the actual install so runtime dependencies are resolved. Do not bypass a failed RPM signature.
+
+Runtime dependencies are declared in `packaging/midori-vpn.spec` and include WireGuard tools, OpenVPN 2.7, nftables, policy kit, capabilities, IP routing utilities and browser launch support. There are no GTK/WebKit dependencies.
+
+## Runtime checks
 
 ```bash
-npm run tauri:build
-```
-
-Los artefactos quedan en `src-tauri/target/release/bundle/`:
-
-| Plataforma | Formato    | Ruta de ejemplo |
-|------------|------------|-----------------|
-| Linux      | Debian     | `bundle/deb/MidoriVPN_1.1.5_amd64.deb` |
-| Linux      | AppImage   | `bundle/appimage/MidoriVPN_1.1.5_amd64.AppImage` |
-| Linux      | RPM        | `bundle/rpm/MidoriVPN-1.1.5-1.x86_64.rpm` |
-| macOS      | DMG        | `bundle/dmg/MidoriVPN_1.1.5_aarch64.dmg` |
-| macOS      | APP        | `bundle/macos/MidoriVPN.app` |
-| Windows    | MSI        | `bundle/msi/MidoriVPN_1.1.5_x64_en-US.msi` |
-| Windows    | NSIS       | `bundle/nsis/MidoriVPN_1.1.5_x64-setup.exe` |
-
-### 6. Instalar el paquete en Linux (incluye post-install)
-
-```bash
-# Debian / Ubuntu
-sudo dpkg -i src-tauri/target/release/bundle/deb/MidoriVPN_*_amd64.deb
-
-# Fedora / RHEL / openSUSE / SUSE
-sudo rpm -i src-tauri/target/release/bundle/rpm/MidoriVPN-*.x86_64.rpm
-
-# Lánzalo desde el menú de aplicaciones o con el binario instalado
+# The launcher starts the native tray integration, which owns one local agent,
+# keeps RPC on loopback, and opens the Vue dashboard in the default browser.
 midorivpn-desktop
 ```
 
-El script `postinst` hace, de forma idempotente y *best-effort*:
-
-1. Copiar el agente a `/usr/local/bin/midorivpn-agent`.
-2. Quitar cualquier file capability heredada para que el usuario conceda permisos explícitamente desde la app.
-3. Recargar polkit para que la nueva acción esté disponible.
-4. Cargar el perfil AppArmor en modo *complain* (revisa `aa-status` y pasa a *enforce* cuando no haya denegaciones).
-5. Compilar e instalar el módulo SELinux (`midorivpn`) si `semodule` está presente.
-
-## Verificar que arrancó bien (Linux)
+While the launcher is running, an unauthenticated local status request must
+return `403`:
 
 ```bash
-# El agente escucha en localhost:7071, pero /status exige token interno.
-# Una llamada manual sin token debe fallar con 403:
 curl -i http://127.0.0.1:7071/status
-
-# Las file capabilities deben estar vacías después de instalar el paquete.
-getcap /usr/local/bin/midorivpn-agent
-# → sin salida
-
-# El perfil AppArmor cargado
-sudo aa-status | grep midorivpn
-
-# El módulo SELinux instalado
-semodule -l | grep midorivpn
 ```
 
-## Configuración
+The dashboard and OAuth flow open in the default browser. The tray integration
+reads the per-session local token from a `0600` runtime file; the agent must not
+bind outside `127.0.0.1`. Its “Salir y desconectar” action restores the network
+state. The start-minimized option uses the system tray when it is available;
+without a tray the dashboard opens normally.
 
-El agente lee variables de entorno en este orden (la última tiene precedencia):
+## Benchmarks
 
-1. Defaults de build (Authentik en `accounts.astian.org`, API en `vpn.astian.org`).
-2. `/etc/midorivpn/config.env` (overrides del sistema).
-3. `$XDG_CONFIG_HOME/midorivpn/config.env` (overrides del usuario).
-4. Variables del proceso.
+`scripts/benchmark-transports.sh` records real connection p50/p95 and download throughput for `wireguard`, `wss`, `masque` or `smart_auto`. It requires a logged-in running agent, a server UUID and an HTTPS throughput object. Results are measurements, not estimates.
 
-Variables soportadas: `API_URL`, `AUTHENTIK_ISSUER`, `AUTHENTIK_CLIENT_ID`, `AUTHENTIK_AUTH_URL`, `AUTHENTIK_TOKEN_URL`, `AUTHENTIK_USERINFO_URL`, `AUTHENTIK_JWKS_URL`, `AUTHENTIK_REDIRECT_URI`, `ACCOUNT_URL`.
+## Source layout
 
-El agente usa el origin de `API_URL` como header `Origin` cuando llama a `vpn-core`. El despliegue de `vpn-core` debe incluir ese origin en `CORS_ALLOWED_ORIGINS`; durante la transición de clientes antiguos conviene mantener también `https://app.astian.org`.
-
-## Datos del usuario
-
-Los archivos viven en `~/.config/midorivpn/` (modo `0700`):
-
-| Archivo          | Contenido                                     |
-|------------------|-----------------------------------------------|
-| `tokens.enc`     | Tokens OAuth cifrados con AES-GCM (256-bit)   |
-| `.keystore`      | Fallback degradado si Secret Service no está disponible |
-| `settings.json`  | Preferencias (mesh auto-start, autostart)     |
-
-## Desinstalar
-
-```bash
-# Debian / Ubuntu
-sudo apt remove midorivpn
-
-# Fedora / RHEL / openSUSE / SUSE
-sudo rpm -e midorivpn
+```text
+agent/                 privileged Go networking agent
+desktop-qt/            Qt 6 native Linux tray integration
+src/                   retained authenticated loopback UI
+packaging/             RPM spec, policy, MAC and maintainer files
+scripts/build-rpm.sh   rootless production package pipeline
 ```
 
-El script `prerm` limpia: file capabilities, perfil AppArmor, módulo SELinux y reglas de firewall etiquetadas como `midorivpn-managed`.
+## License
 
-## Solución de problemas
+AGPL-3.0-or-later; see the
+[repository license](LICENSE).
 
-| Síntoma | Causa probable | Solución |
-|---|---|---|
-| VPN/Mesh bloqueados por permisos | Aún no se concedieron capabilities | Abre MidoriVPN y usa el modal de permisos. Como último recurso: `sudo setcap cap_net_admin,cap_net_raw,cap_dac_override,cap_linux_immutable=ep /usr/local/bin/midorivpn-agent` |
-| `/status` devuelve 403 | El RPC local está protegido por token interno | Es esperado fuera de la app; valida salud desde la UI o logs del agente |
-| `aa-status` muestra denegaciones | Perfil AppArmor estricto | Mantén `aa-complain`, recopila logs con `journalctl -k`, abre un issue |
-| SELinux bloquea `/dev/net/tun` | Boolean apagado | `sudo setsebool -P midorivpn_use_tun on` |
-| Mesh no levanta tras login | Firewall bloqueando wg0 | Revisa `firewall-cmd --list-interfaces` o `sudo ufw status` |
-
-## Contribuir
-
-1. Haz un fork del repositorio y crea una rama descriptiva.
-2. Ejecuta `npm run check` para verificar typecheck, lint, tests y build del frontend.
-3. Ejecuta `npm run security:tools` una vez para instalar scanners fijados.
-4. Ejecuta `cargo fmt --check`, `cargo clippy --no-deps -- -D warnings` y `bash ../scripts/cargo-audit.sh` en `src-tauri/`.
-5. Ejecuta `go vet ./...`, `govulncheck ./...` y `go test -race ./...` en `agent/`.
-6. Abre un Pull Request describiendo los cambios.
-
-## Licencia
-
-Ver [LICENSE](LICENSE).
+Security reports and contributions are governed by [SECURITY.md](SECURITY.md)
+and [CONTRIBUTING.md](CONTRIBUTING.md).

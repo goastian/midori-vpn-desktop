@@ -9,8 +9,10 @@
     "close": "Fermer"
   },
   "agent": {
+    "starting": "Chargement du service VPN local…",
     "restarting": "Reconnexion de l'agent… Veuillez patienter.",
-    "failed": "Agent indisponible. Redémarrez l'application."
+    "failed": "Le service VPN local est inaccessible.",
+    "retry": "Réessayer"
   },
   "security": {
     "copyAndClose": "Copier et fermer"
@@ -24,6 +26,13 @@
     "mode": "Mode : {mode}"
   },
   "errors": {
+    "meshCountryUnavailable": "Votre pays d’origine n’a pas pu être déterminé temporairement. Le Mesh n’a pas été activé ; réessayez plus tard.",
+    "deviceNameActive": "Un appareil portant ce nom est déjà connecté.",
+    "deviceLimitReached": "Limite d’appareils atteinte. Révoquez un ancien certificat dans Paramètres → Certificats d’appareils, puis réessayez.",
+    "serverFull": "Le serveur sélectionné est saturé ou inactif.",
+    "tooManyRequests": "Trop de demandes de connexion. Veuillez patienter un instant.",
+    "certificateInUse": "Déconnectez le VPN avant de révoquer le certificat de cet appareil.",
+    "certificateLocalCleanup": "Le certificat a été révoqué, mais son identifiant local n’a pas pu être supprimé.",
     "capsApplyFailed": "Impossible d'appliquer les autorisations. Exécutez la commande manuellement en root.",
     "capsVerifyFailed": "Les autorisations ont été appliquées, mais l'agent n'a pas pu les vérifier.",
     "capsRevertFailed": "Impossible de révoquer les autorisations. Exécutez \"sudo setcap -r /usr/local/bin/midorivpn-agent\" manuellement.",
@@ -58,16 +67,34 @@
     }
   },
   "server": {
+    "automatic": "Serveur automatique",
+    "automaticHint": "Latence mesurée la plus faible avec basculement sécurisé",
+    "automaticActive": "Automatique · {server}",
     "switching": "Changement de serveur…",
     "loading": "Chargement des serveurs…",
     "empty": "Aucun serveur disponible",
+    "emptyHint": "Aucun serveur VPN sain ni pair de sortie Mesh n’est encore disponible.",
+    "choose": "Choisir un serveur VPN ou un pair Mesh",
     "meshName": "Mesh · {ip}"
   },
   "vpn": {
     "connected": "Connecté",
     "disconnected": "Déconnecté",
     "connect": "Connecter",
-    "disconnect": "Déconnecter"
+    "disconnect": "Déconnecter",
+    "blocked": {
+      "signIn": "Connectez-vous pour choisir un serveur et établir la connexion.",
+      "permissions": "Activez les autorisations système avant de démarrer une connexion VPN.",
+      "noDestination": "Aucun serveur VPN ni pair de sortie Mesh disponible ne peut être sélectionné."
+    },
+    "phases": {
+      "preparing": "Préparation de la connexion…",
+      "authenticating": "Préparation des identifiants sécurisés…",
+      "negotiating": "Négociation du tunnel…",
+      "protecting": "Activation de la protection contre les fuites…",
+      "reconnecting": "Rétablissement sécurisé de la connexion…",
+      "disconnecting": "Déconnexion…"
+    }
   },
   "stats": {
     "server": "Serveur",
@@ -146,6 +173,7 @@
     "disabling": "Désactivation du mesh…",
     "peers": "Pairs Mesh",
     "refresh": "Actualiser la liste",
+    "noPeersTitle": "Aucun pair Mesh disponible",
     "noPeers": "Aucun pair connecté. Pour acheminer le trafic via un pair, sélectionnez-le comme serveur dans l'onglet VPN.",
     "port": "port {n}"
   },
@@ -159,6 +187,22 @@
     "meshAutoStartHint": "Recommandé. Transforme cet appareil en pair mesh après la connexion.",
     "autoStart": "Lancer MidoriVPN à la connexion",
     "autoStartHint": "S'exécute dans la barre des tâches à la connexion (démarrage automatique XDG)",
+    "startMinimized": "Démarrer réduit dans la zone de notification",
+    "startMinimizedHint": "Garde le tableau de bord fermé à la connexion si le bureau fournit une zone de notification.",
+    "startMinimizedUnavailable": "Activez d’abord le lancement à la connexion.",
+    "permissionsRequired": "Activez les autorisations système depuis l’onglet VPN pour utiliser cette option.",
+    "protocolTitle": "Protocole de connexion",
+    "protocolStrategy": "Stratégie de sélection du transport",
+    "protocolUnavailableShort": "Indisponible",
+    "protocolUnavailableHint": "Ce transport n'est activé et sain sur aucun serveur disponible. Demandez à l'administrateur de l'activer et de le certifier.",
+    "protocols": {
+      "smart_auto": { "name": "Automatique (recommandé)", "description": "Valide les handshakes réels et sélectionne automatiquement le meilleur transport sain." },
+      "wireguard": { "name": "WireGuard", "description": "Tunnel UDP natif et rapide pour les réseaux sans restriction." },
+      "wss": { "name": "WSS", "description": "Repli TLS 443 pour les réseaux qui limitent le trafic VPN direct." },
+      "masque": { "name": "MASQUE", "description": "HTTP/3 sur UDP 443 pour une encapsulation moderne et résiliente." },
+      "openvpn": { "name": "OpenVPN", "description": "Transport de compatibilité OpenVPN 2.7/DCO." },
+      "ikev2": { "name": "IKEv2", "description": "Transport EAP-TLS natif pour les réseaux compatibles." }
+    },
     "localPort": "Port local",
     "proxyPort": "Port proxy",
     "tokenStore": "Stockage des identifiants",
@@ -172,7 +216,20 @@
     "revertErr": "Impossible de révoquer.",
     "language": "Langue",
     "languageHint": "Langue de l'interface. Prend effet immédiatement.",
-    "unknown": "Inconnu"
+    "unknown": "Inconnu",
+    "certificates": {
+      "title": "Certificats d’appareils",
+      "hint": "OpenVPN et IKEv2 utilisent un certificat par appareil. Révoquez ici un ancien appareil lorsque la limite du forfait est atteinte.",
+      "loading": "Chargement des certificats…",
+      "empty": "Aucun certificat d’appareil actif.",
+      "thisDevice": "Cet appareil",
+      "expires": "Expire le {date}",
+      "revoke": "Révoquer",
+      "revoking": "Révocation…",
+      "confirm": "Révoquer le certificat de {device} ? Cet appareil perdra l’accès OpenVPN et IKEv2.",
+      "revoked": "Certificat révoqué. Une place est maintenant disponible pour un autre appareil.",
+      "revokedThisDevice": "Le certificat de cet appareil a été révoqué et supprimé localement. Il sera réinscrit lors de la prochaine connexion."
+    }
   },
   "quit": {
     "label": "Quitter MidoriVPN",

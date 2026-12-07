@@ -5,13 +5,18 @@
     </div>
 
     <!-- Connection card -->
-    <div class="card" :class="{ 'card--locked': featuresLocked }">
+    <div class="card" :class="{ 'card--locked': featuresLocked && !activeConnected }">
       <!-- Server picker -->
       <div v-if="auth.authenticated" class="picker-wrap" ref="pickerRef">
         <button
+          type="button"
           class="picker-trigger"
           :disabled="serversLoading || switching || featuresLocked"
+          :aria-label="t('server.choose')"
+          :aria-expanded="dropdownOpen"
+          aria-controls="server-picker-options"
           @click="dropdownOpen = !dropdownOpen"
+          @keydown.esc="dropdownOpen = false"
         >
           <template v-if="switching">
             <span class="cc-badge cc-loading">…</span>
@@ -27,7 +32,7 @@
           </template>
           <template v-else-if="selectedItem">
             <span class="cc-badge" :class="selectedItem.isMesh ? 'cc-mesh' : ''">
-              {{ selectedItem.isMesh ? '🔗' : selectedItem.cc }}
+              {{ selectedItem.isMesh ? '🔗' : selectedItem.flag }}
             </span>
             <span class="picker-text">
               <span class="picker-name">{{ selectedItem.name }}</span>
@@ -43,6 +48,7 @@
           <svg
             class="picker-chevron" :class="{ open: dropdownOpen }"
             width="14" height="14" viewBox="0 0 24 24" fill="none"
+            aria-hidden="true"
           >
             <path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2"
               stroke-linecap="round" stroke-linejoin="round"/>
@@ -50,10 +56,19 @@
         </button>
 
         <!-- Dropdown panel -->
-        <div v-if="dropdownOpen" class="picker-panel">
-          <div
+        <div
+          v-if="dropdownOpen"
+          id="server-picker-options"
+          class="picker-panel"
+          role="group"
+          :aria-label="t('server.choose')"
+          @keydown.esc="dropdownOpen = false"
+        >
+          <button
             v-for="item in allItems" :key="item.key"
+            type="button"
             class="picker-item"
+            :aria-pressed="selectedServer === item.key"
             :class="{
               'picker-item--selected': selectedServer === item.key,
               'picker-item--active': isActive(item.key),
@@ -61,33 +76,40 @@
             @click="selectServer(item.key)"
           >
             <span class="cc-badge" :class="item.isMesh ? 'cc-mesh' : ''">
-              {{ item.isMesh ? '🔗' : item.cc }}
+              {{ item.isMesh ? '🔗' : item.flag }}
             </span>
             <span class="item-text">
               <span class="item-name">{{ item.name }}</span>
               <span class="item-sub">{{ item.ip }}</span>
             </span>
-            <span v-if="isActive(item.key)" class="item-active-dot"></span>
-          </div>
-          <div v-if="allItems.length === 0" class="picker-empty">
-            {{ t('server.empty') }}
-          </div>
+            <span v-if="isActive(item.key)" class="item-active-dot" aria-hidden="true"></span>
+          </button>
+          <EmptyState
+            v-if="allItems.length === 0"
+            compact
+            :title="t('server.empty')"
+            :detail="t('server.emptyHint')"
+          />
         </div>
       </div>
 
       <!-- Status + connect button -->
       <div class="conn-row">
-        <div class="conn-status">
-          <span class="status-dot" :class="activeConnected ? 'connected' : 'disconnected'"></span>
-          <span class="conn-label">{{ activeConnected ? t('vpn.connected') : t('vpn.disconnected') }}</span>
+        <div class="conn-status" role="status" aria-live="polite">
+          <span class="status-dot" :class="activeConnected ? 'connected' : 'disconnected'" aria-hidden="true"></span>
+          <span class="conn-label">{{ connectionStatusLabel }}</span>
         </div>
         <button
           class="btn" :class="activeConnected ? 'btn-danger' : 'btn-primary'"
-          :disabled="connectDisabled || featuresLocked"
+          :disabled="connectDisabled"
+          :aria-describedby="connectDisabledReason ? 'connect-disabled-reason' : undefined"
           @click="toggleConnection"
         >
           {{ vpn.loading ? '…' : activeConnected ? t('vpn.disconnect') : t('vpn.connect') }}
         </button>
+      </div>
+      <div v-if="connectDisabledReason" id="connect-disabled-reason" class="action-blocked-hint">
+        {{ connectDisabledReason }}
       </div>
 
       <!-- Stats when connected -->
@@ -114,16 +136,7 @@
         </template>
       </div>
 
-      <!-- Smart Protocol Badge & Fallback Info -->
-      <div v-if="activeConnected && activeConnectionType === 'vpn'" class="protocol-row">
-        <div class="protocol-badge">
-          <span class="protocol-dot"></span>
-          <span class="protocol-name">{{ formatProtocol(vpn.activeProtocol) }}</span>
-        </div>
-        <div v-if="vpn.fallbackReason" class="protocol-fallback">
-          <span>⚠️ {{ vpn.fallbackReason }}</span>
-        </div>
-      </div>
+
 
       <!-- Error alert with interactive resolution -->
       <ErrorAlertCard
@@ -161,9 +174,6 @@
       @request="grantCapsSmart"
     />
 
-    <!-- DNS protection trigger: only on systems without systemd-resolved -->
-    <DnsProtectionCard />
-
     <!-- Auth card (sign-in or signed-in session) -->
     <AuthSection @authenticated="onAuthenticated" />
   </div>
@@ -181,9 +191,10 @@ import { formatBytes } from '../lib/format'
 import LanguageSelect from '../components/LanguageSelect.vue'
 import AuthSection from '../components/dashboard/AuthSection.vue'
 import PermissionsTriggerCard from '../components/dashboard/PermissionsTriggerCard.vue'
-import DnsProtectionCard from '../components/dashboard/DnsProtectionCard.vue'
 import ErrorAlertCard from '../components/dashboard/ErrorAlertCard.vue'
 import { parseAppError, type ParsedError } from '../lib/error'
+import { getConnectionBlocker } from '../lib/uiState'
+import EmptyState from '../components/EmptyState.vue'
 
 const vpn = useVpnStore()
 const { t } = useI18n()
@@ -229,36 +240,61 @@ const { capsGranted, capsGranting, capsError, featuresLocked, checkCaps, grantCa
  * path (which races with token rotation and SSE reconnect during restart).
  */
 async function grantCapsSmart() {
+  console.log('[Dashboard] User clicked Enable Required Permissions button')
   const ok = await grantCapsSmartRaw()
+  console.log('[Dashboard] grantCapsSmart result:', ok)
   if (!ok) return
+  if (parsedVpnError.value?.action === 'grant_caps') clearVpnError()
   await loadServersAfterLogin()
-  // AutoEnableMesh in the agent handles mesh activation after the restart
-  // that accompanies the caps grant. Calling mesh.enable() here as well
-  // races with that goroutine and produces a redundant double activation.
 }
 
 // ── Item model ─────────────────────────────────────────────────────────────
 
+function getCountryFlag(countryCode?: string): string {
+  if (!countryCode || countryCode.length !== 2) return '🌐'
+  const code = countryCode.toUpperCase()
+  const offset = 127397
+  return String.fromCodePoint(...[...code].map(c => c.charCodeAt(0) + offset))
+}
+
 interface ServerItem {
   key: string
   cc: string       // 2-letter country code (or empty for mesh)
+  flag: string
   isMesh: boolean
+  isAutomatic?: boolean
   name: string
   ip: string
 }
 
 const allItems = computed<ServerItem[]>(() => {
   const items: ServerItem[] = [
-    ...vpn.servers.map(s => ({
-      key: `vpn:${s.id}`,
-      cc: (s.country_code || '').toUpperCase().slice(0, 2) || '?',
+    ...(vpn.servers.length > 0 ? [{
+      key: 'vpn:auto',
+      cc: '',
+      flag: '⚡',
       isMesh: false,
-      name: `${s.name} — ${s.location}`,
-      ip: s.endpoint.split(':')[0] || s.host,
-    })),
+      isAutomatic: true,
+      name: t('server.automatic'),
+      ip: vpn.connected && vpn.selectionMode === 'automatic' && vpn.serverName
+        ? t('server.automaticActive', { server: vpn.serverName })
+        : t('server.automaticHint'),
+    }] : []),
+    ...vpn.servers.map(s => {
+      const code = (s.country_code || '').toUpperCase().slice(0, 2)
+      return {
+        key: `vpn:${s.id}`,
+        cc: code || '?',
+        flag: getCountryFlag(code),
+        isMesh: false,
+        name: `${s.name} — ${s.location}`,
+        ip: s.host || s.endpoint.split(':')[0],
+      }
+    }),
     ...(mesh.enabled ? mesh.exitNodes.map(n => ({
       key: `mesh:${n.mesh_ip}:${n.proxy_port}:${n.proxy_scheme || 'socks5'}`,
       cc: '',
+      flag: '🔗',
       isMesh: true,
       name: t('server.meshName', { ip: n.mesh_ip }),
       ip: t('mesh.port', { n: n.proxy_port }),
@@ -279,47 +315,56 @@ const selectedItem = computed(() =>
 
 const activeServerEndpoint = computed(() => {
   const s = vpn.servers.find(s => s.id === vpn.serverIp)
-  return s ? (s.endpoint.split(':')[0] || s.host) : ''
+  return s ? (s.host || s.endpoint.split(':')[0]) : ''
 })
 
 // ── Connection state ────────────────────────────────────────────────────────
 
 const activeConnected = computed(() =>
-  vpn.connected || (mesh.enabled && mesh.fullTunnel)
+  vpn.canDisconnect || (mesh.enabled && mesh.fullTunnel)
 )
 
 const activeConnectionType = computed<'vpn' | 'mesh' | ''>(() => {
-  if (vpn.connected) return 'vpn'
+  if (vpn.canDisconnect) return 'vpn'
   if (mesh.enabled && mesh.fullTunnel) return 'mesh'
   return connectionType.value
 })
 
-const connectDisabled = computed(() => {
-  if (vpn.loading || toggleInProgress.value) return true
-  if (activeConnected.value) return false
-  return !auth.authenticated || serversLoading.value || !selectedServer.value
+const connectionStatusLabel = computed(() => {
+  if (mesh.enabled && mesh.fullTunnel) return t('vpn.connected')
+  if (vpn.connectionInProgress) return t(`vpn.phases.${vpn.phase}`)
+  return vpn.connected ? t('vpn.connected') : t('vpn.disconnected')
+})
+
+const connectionBusy = computed(() => vpn.loading || (vpn.connectionInProgress && !vpn.reconnecting) || toggleInProgress.value)
+const connectionBlocker = computed(() => getConnectionBlocker({
+  active: activeConnected.value,
+  busy: connectionBusy.value,
+  authenticated: auth.authenticated,
+  permissionsLocked: featuresLocked.value,
+  destinationsLoading: serversLoading.value,
+  hasDestination: Boolean(selectedServer.value),
+}))
+const connectDisabled = computed(() => connectionBusy.value || connectionBlocker.value !== null)
+const connectDisabledReason = computed(() => {
+  if (connectionBlocker.value === 'sign_in') return t('vpn.blocked.signIn')
+  if (connectionBlocker.value === 'permissions') return t('vpn.blocked.permissions')
+  if (connectionBlocker.value === 'loading') return t('server.loading')
+  if (connectionBlocker.value === 'no_destination') return t('vpn.blocked.noDestination')
+  return ''
 })
 
 function isActive(key: string): boolean {
   if (!activeConnected.value) return false
-  if (activeConnectionType.value === 'vpn') return key === `vpn:${vpn.serverIp}`
+  if (activeConnectionType.value === 'vpn') {
+    if (vpn.selectionMode === 'automatic') return key === 'vpn:auto'
+    return key === `vpn:${vpn.serverIp}`
+  }
   if (activeConnectionType.value === 'mesh') return key.startsWith(`mesh:${activeMeshExitIp.value}:`)
   return false
 }
 
-function formatProtocol(proto?: string): string {
-  switch (proto) {
-    case 'obfs_tls':
-      return 'Obfuscated TLS 443'
-    case 'openvpn_dco':
-      return 'OpenVPN DCO (Kernel)'
-    case 'masque_h3':
-      return 'MASQUE (HTTP/3)'
-    case 'wireguard':
-    default:
-      return 'WireGuard (UDP 51820)'
-  }
-}
+
 
 // ── Lifecycle ───────────────────────────────────────────────────────────────
 
@@ -369,7 +414,7 @@ async function loadServersAfterLogin() {
   vpn.error = null
   serversLoading.value = true
   try {
-    await vpn.fetchServers()
+    await Promise.all([vpn.fetchServers(), vpn.fetchSelectionSettings()])
     if (mesh.enabled) await mesh.fetchExitNodes()
   } finally {
     serversLoading.value = false
@@ -378,11 +423,16 @@ async function loadServersAfterLogin() {
 }
 
 function syncSelectedServer() {
+  if (vpn.selectionMode === 'automatic' && (vpn.connected || vpn.reconnecting || selectedServer.value === '')) {
+    selectedServer.value = 'vpn:auto'
+    return
+  }
   if (vpn.connected && vpn.serverIp) {
     const m = vpn.servers.find(s => s.id === vpn.serverIp)
     if (m) { selectedServer.value = `vpn:${m.id}`; return }
   }
   if (
+    selectedServer.value === 'vpn:auto' ||
     (selectedServer.value.startsWith('vpn:') && vpn.servers.some(s => `vpn:${s.id}` === selectedServer.value)) ||
     (selectedServer.value.startsWith('mesh:') && mesh.exitNodes.some(n => selectedServer.value.startsWith(`mesh:${n.mesh_ip}:`)))
   ) return
@@ -398,7 +448,7 @@ async function selectServer(key: string) {
   if (activeConnected.value) {
     switching.value = true
     try {
-      if (vpn.connected) await vpn.disconnect()
+      if (vpn.canDisconnect && !(await vpn.disconnect('server_switch'))) return
       if (mesh.fullTunnel) await mesh.clearExitNode()
       connectionType.value = ''
       activeMeshExitIp.value = ''
@@ -418,15 +468,18 @@ async function toggleConnection() {
       connectionType.value = ''
       activeMeshExitIp.value = ''
       await Promise.all([
-        vpn.connected ? vpn.disconnect() : Promise.resolve(),
+        vpn.canDisconnect ? vpn.disconnect('user_request') : Promise.resolve(),
         mesh.fullTunnel ? mesh.clearExitNode() : Promise.resolve(),
       ])
       return
     }
     if (!auth.authenticated || !selectedServer.value) return
 
-    if (selectedServer.value.startsWith('vpn:')) {
-      await vpn.connect(selectedServer.value.slice(4))
+    if (selectedServer.value === 'vpn:auto') {
+      await vpn.connect('', 'automatic')
+      if (!vpn.error) connectionType.value = 'vpn'
+    } else if (selectedServer.value.startsWith('vpn:')) {
+      await vpn.connect(selectedServer.value.slice(4), 'manual')
       if (!vpn.error) connectionType.value = 'vpn'
     } else if (selectedServer.value.startsWith('mesh:')) {
       const rest = selectedServer.value.slice(5)
@@ -564,6 +617,7 @@ async function toggleConnection() {
 .picker-panel::-webkit-scrollbar-thumb { background: var(--border-2); border-radius: 2px; }
 
 .picker-item {
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -571,6 +625,13 @@ async function toggleConnection() {
   cursor: pointer;
   border-bottom: 1px solid var(--border);
   transition: background 0.1s;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+  border-top: none;
+  border-right: none;
+  border-left: none;
 }
 .picker-item:last-child { border-bottom: none; }
 .picker-item:hover { background: rgba(34, 197, 94, .08); }
@@ -608,11 +669,11 @@ async function toggleConnection() {
   flex-shrink: 0;
 }
 
-.picker-empty {
-  padding: 18px;
-  text-align: center;
+.action-blocked-hint {
+  margin: -4px 0 14px;
   color: var(--muted);
-  font-size: 14px;
+  font-size: 11.5px;
+  line-height: 1.4;
 }
 
 /* ── Connection row ─────────────────────────────────────────────────────── */
@@ -774,42 +835,5 @@ async function toggleConnection() {
 }
 
 /* ── Smart Protocol & Fallback Styles ─────────────────────────────────────── */
-.protocol-row {
-  margin-top: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.protocol-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  background: rgba(34, 197, 94, 0.08);
-  border: 1px solid rgba(34, 197, 94, 0.25);
-  padding: 4px 10px;
-  border-radius: 6px;
-  width: fit-content;
-}
-.protocol-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--midori-500, #22c55e);
-  box-shadow: 0 0 6px rgba(34, 197, 94, 0.6);
-}
-.protocol-name {
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--midori-700, #15803d);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-}
-.protocol-fallback {
-  font-size: 11px;
-  color: #d97706;
-  background: rgba(245, 158, 11, 0.1);
-  border: 1px solid rgba(245, 158, 11, 0.25);
-  padding: 4px 8px;
-  border-radius: 6px;
-}
+
 </style>

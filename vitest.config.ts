@@ -3,6 +3,9 @@ import vue from '@vitejs/plugin-vue'
 
 export default defineConfig({
   plugins: [vue()],
+  define: {
+    __APP_VERSION__: JSON.stringify('2.0.0-test'),
+  },
   test: {
     environment: 'happy-dom',
     include: ['src/**/*.{test,spec}.ts'],

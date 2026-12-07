@@ -22,7 +22,12 @@ import (
 
 func (s *Server) handleMeshEnable(w http.ResponseWriter, r *http.Request) {
 	if err := s.enableMesh(r.Context()); err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		status := http.StatusBadGateway
+		if apiClient.ErrorCode(err) == "origin_country_unavailable" {
+			status = http.StatusServiceUnavailable
+		}
+		s.setMeshDegraded(err)
+		writeStructuredError(w, status, apiClient.ErrorCode(err), apiClient.ErrorMessage(err))
 		return
 	}
 	// User explicitly enabled mesh — clear any prior "start disabled" pref so
@@ -47,6 +52,9 @@ func (s *Server) handleMeshEnable(w http.ResponseWriter, r *http.Request) {
 // enableMesh activates this node as a mesh member + exit node.
 // It is idempotent: calling it when mesh is already active is a no-op.
 func (s *Server) enableMesh(ctx context.Context) error {
+	if !meshAvailable {
+		return fmt.Errorf("mesh is unavailable in this release")
+	}
 	s.meshMu.Lock()
 	defer s.meshMu.Unlock()
 
@@ -154,7 +162,6 @@ func (s *Server) handleMeshDisable(w http.ResponseWriter, r *http.Request) {
 	if s.proxyCtx != nil {
 		s.proxyCtx()
 		s.proxyCtx = nil
-		s.proxySrv = nil
 		s.socks5Srv = nil
 	}
 

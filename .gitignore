@@ -8,16 +8,11 @@ coverage/
 .parcel-cache
 .cache/
 
-# ── Rust / Cargo ──────────────────────────────────────────────────────────────
-src-tauri/target/
-
 # ── Go agent build artefacts ─────────────────────────────────────────────────
+bin/
 agent/target/
 agent/coverage.out
-src-tauri/binaries/
-
-# ── Tauri generated (mobile targets) ─────────────────────────────────────────
-src-tauri/gen/
+desktop-qt/build/
 
 # ── Compiled installers / bundles ─────────────────────────────────────────────
 # (kept out of VCS — produced by CI)
@@ -25,11 +20,6 @@ dist-packages/
 *.deb
 *.rpm
 !packaging/Containerfile.rpm
-*.AppImage
-*.dmg
-*.msi
-*.exe
-*.app
 *.tar.xz
 *.tar.gz
 *.zip
@@ -69,12 +59,4 @@ yarn-error.log*
 .syncthing*.tmp
 
 # ── AI Assistants & LLM tools ─────────────────────────────────────────────────
-.gemini/
-.agents/
-.opencode/
-.claude/
-.cursor/
-.windsurf/
-*.prompt
-*.ai
-
+# Se excluyen manualmente al preparar commits; nunca se agregan metadatos locales.

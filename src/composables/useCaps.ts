@@ -9,91 +9,59 @@
  */
 
 import { ref, computed } from 'vue'
-import { invoke } from '@tauri-apps/api/core'
+import { invokePlatform } from '../lib/agent'
 import { text } from '../lib/i18nText'
 
 const capsGranted = ref(false)   // default false — assume not granted until checked
 const capsGranting = ref(false)
 const capsError = ref('')
 
+export const CAPABILITIES_CHANGED_EVENT = 'midorivpn:capabilities-changed'
+
+function notifyCapabilitiesChanged() {
+  window.dispatchEvent(new Event(CAPABILITIES_CHANGED_EVENT))
+}
+
 export function useCaps() {
   /**
-   * Query the Tauri backend for whether the agent binary has CAP_NET_ADMIN.
+   * Query the local agent for whether its binary has CAP_NET_ADMIN.
    * Should be called once on mount and once after successful login.
    */
   async function checkCaps() {
     try {
-      capsGranted.value = await invoke<boolean>('agent_has_caps')
+      capsGranted.value = await invokePlatform<boolean>('agent_has_caps')
     } catch {
-      // Non-Linux platforms (macOS, Windows) don't need caps.
-      capsGranted.value = true
+      capsGranted.value = false
     }
   }
 
   /**
-   * Invoke pkexec setcap via the Tauri backend.
+   * Ask the local agent to invoke pkexec setcap.
     * On success, restarts the agent process so it picks up the newly-applied
     * file capabilities in its effective set.
    */
-  async function grantCaps(): Promise<boolean> {
-    capsGranting.value = true
-    capsError.value = ''
-    try {
-      const ok = await invoke<boolean>('grant_agent_permissions')
-      if (ok) {
-        // The currently running agent may still have CapEff=0 if it was
-        // started before setcap. Restart it so create TUN succeeds.
-        try {
-          await invoke('restart_agent_cmd')
-        } catch {
-          // If restart fails we'll still expose granted state; callers surface
-          // runtime errors and the user can retry.
-        }
-
-        capsGranted.value = await invoke<boolean>('agent_has_caps')
-        if (!capsGranted.value) {
-          capsError.value = text('errors.capsVerifyFailed')
-          return false
-        }
-        return true
-      } else {
-        capsError.value = text('errors.capsApplyFailed')
-        return false
-      }
-    } catch (e) {
-      capsError.value = String(e)
-      return false
-    } finally {
-      capsGranting.value = false
-    }
-  }
-
-  /**
-   * Single-prompt grant. On Linux we always request the extended cap set so
-   * the agent can manage DNS regardless of the host's resolver (systemd-
-   * resolved or plain /etc/resolv.conf). This makes the post-login UX a
-   * single polkit dialog and avoids the "permission denied" on /etc/resolv.conf
-   * that surfaces when only the minimal caps are applied on resolvconf hosts.
-   */
+  // Authorize only network capabilities. Unsupported DNS backends must not
+  // be made to work by granting filesystem override privileges.
   async function grantCapsSmart(): Promise<boolean> {
     capsGranting.value = true
     capsError.value = ''
     try {
-      const ok = await invoke<boolean>('grant_dns_protection_caps')
+      const ok = await invokePlatform<boolean>('grant_agent_permissions')
       if (!ok) {
         capsError.value = text('errors.capsApplyFailed')
         return false
       }
       try {
-        await invoke('restart_agent_cmd')
+        await invokePlatform('restart_agent_cmd')
       } catch {
         // Non-fatal: surfaced via runtime errors.
       }
-      capsGranted.value = await invoke<boolean>('agent_has_caps')
+      capsGranted.value = await invokePlatform<boolean>('agent_has_caps')
       if (!capsGranted.value) {
         capsError.value = text('errors.capsVerifyFailed')
         return false
       }
+      notifyCapabilitiesChanged()
       return true
     } catch (e) {
       capsError.value = String(e)
@@ -109,9 +77,10 @@ export function useCaps() {
     capsGranting.value = true
     capsError.value = ''
     try {
-      const ok = await invoke<boolean>('revert_agent_permissions')
+      const ok = await invokePlatform<boolean>('revert_agent_permissions')
       if (ok) {
         capsGranted.value = false
+        notifyCapabilitiesChanged()
         return true
       } else {
         capsError.value = text('errors.capsRevertFailed')
@@ -131,7 +100,6 @@ export function useCaps() {
     capsError,
     featuresLocked,
     checkCaps,
-    grantCaps,
     grantCapsSmart,
     revertCaps,
   }

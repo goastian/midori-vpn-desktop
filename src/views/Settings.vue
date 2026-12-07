@@ -1,38 +1,49 @@
 <template>
   <div>
-    <!-- Language -->
     <div class="card">
-      <LanguageSelect />
-    </div>
-
-    <div class="card">
-      <div class="section-title">{{ t('settings.sectionMesh') }}</div>
-      <div class="row">
-        <div>
-          <div style="font-size:14px;">{{ t('settings.meshAutoStart') }}</div>
-          <div class="label" style="margin-top:4px;">{{ t('settings.meshAutoStartHint') }}</div>
-        </div>
-        <button class="toggle" :class="{ on: meshAutoStart }" :disabled="featuresLocked" @click="toggleMeshAutoStart"></button>
-      </div>
-      <div v-if="meshSettingsError" class="error" style="margin-top:8px;">{{ meshSettingsError }}</div>
-    </div>
-
-    <div class="card">
-      <div class="section-title">Protocolo de Conexión (Smart Protocol)</div>
+      <div class="section-title">{{ t('settings.protocolTitle') }}</div>
       <div class="row" style="flex-direction:column; align-items:flex-start; gap:8px;">
         <div>
-          <div style="font-size:14px;">Estrategia de Selección</div>
-          <div class="label" style="margin-top:4px;">
-            Smart Auto prueba UDP directo y conmuta automáticamente a túneles TLS 443 si detecta bloqueo de red.
-          </div>
+          <div style="font-size:14px;">{{ t('settings.protocolStrategy') }}</div>
         </div>
         <select v-model="selectedProtocolPolicy" class="select-field" @change="saveProtocolPolicy">
-          <option value="smart_auto">Smart Auto (Recomendado)</option>
-          <option value="wireguard">Forzar WireGuard (UDP 51820)</option>
-          <option value="obfs_tls">Forzar Transporte Ofuscado (TLS 443)</option>
-          <option value="openvpn_dco">Forzar OpenVPN DCO (Kernel)</option>
+          <option
+            v-for="option in protocolOptions"
+            :key="option.value"
+            :value="option.value"
+            :disabled="!option.available"
+          >{{ option.label }}{{ option.available ? '' : ` — ${t('settings.protocolUnavailableShort')}` }}</option>
         </select>
+        <div class="label">{{ selectedProtocolDescription }}</div>
+        <div v-if="protocolAvailabilityHint" class="availability-hint">{{ protocolAvailabilityHint }}</div>
       </div>
+    </div>
+
+    <div class="card">
+      <div class="section-title">{{ t('settings.certificates.title') }}</div>
+      <div class="label certificate-hint">{{ t('settings.certificates.hint') }}</div>
+      <div v-if="certificatesLoading" class="label">{{ t('settings.certificates.loading') }}</div>
+      <EmptyState v-else-if="activeCertificates.length === 0" compact :title="t('settings.certificates.empty')" />
+      <div v-else class="certificate-list">
+        <div v-for="certificate in activeCertificates" :key="certificate.id" class="certificate-row">
+          <div class="certificate-copy">
+            <div class="certificate-name">
+              {{ certificate.device_name }}
+              <span v-if="certificate.is_this_device" class="current-badge">{{ t('settings.certificates.thisDevice') }}</span>
+            </div>
+            <div class="label">{{ t('settings.certificates.expires', { date: formatCertificateDate(certificate.not_after) }) }}</div>
+          </div>
+          <button
+            class="btn btn-secondary certificate-revoke"
+            :disabled="revokingCertificateId === certificate.id || (certificate.is_this_device && vpn.connected)"
+            @click="revokeCertificate(certificate)"
+          >
+            {{ revokingCertificateId === certificate.id ? t('settings.certificates.revoking') : t('settings.certificates.revoke') }}
+          </button>
+        </div>
+      </div>
+      <div v-if="certificateError" class="error certificate-message" role="alert">{{ certificateError }}</div>
+      <div v-if="certificateNotice" class="success-message certificate-message" role="status" aria-live="polite">{{ certificateNotice }}</div>
     </div>
 
     <div class="card">
@@ -42,27 +53,21 @@
           <div style="font-size:14px;">{{ t('settings.autoStart') }}</div>
           <div class="label" style="margin-top:4px;">{{ t('settings.autoStartHint') }}</div>
         </div>
-        <button class="toggle" :class="{ on: autostart }" @click="toggleAutostart"></button>
+        <ToggleSwitch :checked="autostart" :label="t('settings.autoStart')" @change="toggleAutostart" />
       </div>
-      <div v-if="autostartError" class="error" style="margin-top:8px;">{{ autostartError }}</div>
+      <div class="row nested-setting">
+        <div>
+          <div style="font-size:14px;">{{ t('settings.startMinimized') }}</div>
+          <div class="label" style="margin-top:4px;">{{ t('settings.startMinimizedHint') }}</div>
+        </div>
+        <ToggleSwitch :checked="startMinimized" :label="t('settings.startMinimized')" :disabled="!autostart" @change="toggleStartMinimized" />
+      </div>
+      <div v-if="!autostart" class="setting-blocked-hint">{{ t('settings.startMinimizedUnavailable') }}</div>
+      <div v-if="autostartError" class="error" style="margin-top:8px;" role="alert">{{ autostartError }}</div>
+      <div v-if="uiSettingsError" class="error" style="margin-top:8px;" role="alert">{{ uiSettingsError }}</div>
     </div>
 
-    <div class="card">
-      <div class="section-title">{{ t('settings.sectionAgent') }}</div>
-      <div class="row" style="margin-bottom:12px;">
-        <div class="label">{{ t('settings.localPort') }}</div>
-        <div class="value">7071</div>
-      </div>
-      <div class="row">
-        <div class="label">{{ t('settings.proxyPort') }}</div>
-        <div class="value">8889</div>
-      </div>
-      <div class="row" style="margin-top:12px;">
-        <div class="label">{{ t('settings.tokenStore') }}</div>
-        <div class="value">{{ tokenStoreDisplay }}</div>
-      </div>
-      <div v-if="tokenStoreDegraded" class="error" style="margin-top:8px;">{{ t('settings.tokenStoreFallback') }}</div>
-    </div>
+    <div class="card"><LanguageSelect /></div>
 
     <div class="card">
       <div class="section-title">{{ t('settings.sectionAbout') }}</div>
@@ -103,31 +108,91 @@
 <script setup lang="ts">
 import { computed, ref, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { invoke } from '@tauri-apps/api/core'
-import { agent } from '../lib/agent'
+import { agent, invokePlatform } from '../lib/agent'
 import { useCaps } from '../composables/useCaps'
 import { toErrorMessage } from '../lib/error'
-import LanguageSelect from '../components/LanguageSelect.vue'
 import QuitButton from '../components/QuitButton.vue'
+import LanguageSelect from '../components/LanguageSelect.vue'
+import { useVpnStore } from '../stores/vpn'
+import type { DeviceCertificate } from '../lib/agent'
+import { protocolIsAvailable, type ProtocolPolicy } from '../lib/protocol'
+import ToggleSwitch from '../components/ToggleSwitch.vue'
+import EmptyState from '../components/EmptyState.vue'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const appVersion = __APP_VERSION__
 
 const autostart = ref(false)
-const meshAutoStart = ref(true)
+const startMinimized = ref(false)
 const selectedProtocolPolicy = ref('smart_auto')
 const autostartError = ref<string | null>(null)
-const meshSettingsError = ref<string | null>(null)
-const tokenStoreLabel = ref('—')
-const tokenStoreDegraded = ref(false)
-const { featuresLocked, capsGranted, capsGranting, capsError, revertCaps } = useCaps()
+const uiSettingsError = ref<string | null>(null)
+const vpn = useVpnStore()
+const { capsGranted, capsGranting, capsError, revertCaps } = useCaps()
 const revertResult = ref<'idle' | 'ok' | 'err'>('idle')
-const tokenStoreDisplay = computed(() =>
-  tokenStoreLabel.value === 'unknown' ? t('settings.unknown') : tokenStoreLabel.value
-)
+const certificates = ref<DeviceCertificate[]>([])
+const certificatesLoading = ref(false)
+const revokingCertificateId = ref<string | null>(null)
+const certificateError = ref<string | null>(null)
+const certificateNotice = ref<string | null>(null)
+
+const activeCertificates = computed(() => certificates.value.filter((certificate) => !certificate.revoked_at))
+
+const protocolOptions = computed(() => {
+  return (['smart_auto', 'wireguard', 'wss', 'masque', 'openvpn', 'ikev2'] as ProtocolPolicy[]).map((value) => ({
+    value,
+    label: t(`settings.protocols.${value}.name`),
+    // A refresh may temporarily hide a transport in Control, but it must not
+    // invalidate or relabel a tunnel that is already carrying user traffic.
+    available: protocolIsAvailable(value, vpn.servers, vpn.connected, vpn.activeProtocol),
+  }))
+})
+
+const selectedProtocolDescription = computed(() => t(`settings.protocols.${selectedProtocolPolicy.value}.description`))
+const protocolAvailabilityHint = computed(() => {
+  return protocolOptions.value.some((option) => !option.available)
+    ? t('settings.protocolUnavailableHint')
+    : ''
+})
 
 function saveProtocolPolicy() {
   localStorage.setItem('midori_protocol_policy', selectedProtocolPolicy.value)
+}
+
+function formatCertificateDate(value: string) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return t('settings.unknown')
+  return new Intl.DateTimeFormat(locale.value, { dateStyle: 'medium' }).format(date)
+}
+
+async function loadCertificates() {
+  certificatesLoading.value = true
+  certificateError.value = null
+  try {
+    certificates.value = await agent.certificates.list()
+  } catch (e) {
+    certificateError.value = toErrorMessage(e)
+  } finally {
+    certificatesLoading.value = false
+  }
+}
+
+async function revokeCertificate(certificate: DeviceCertificate) {
+  if (!window.confirm(t('settings.certificates.confirm', { device: certificate.device_name }))) return
+  revokingCertificateId.value = certificate.id
+  certificateError.value = null
+  certificateNotice.value = null
+  try {
+    const result = await agent.certificates.revoke(certificate.id)
+    certificates.value = certificates.value.filter((item) => item.id !== certificate.id)
+    certificateNotice.value = result.local_credential_removed
+      ? t('settings.certificates.revokedThisDevice')
+      : t('settings.certificates.revoked')
+  } catch (e) {
+    certificateError.value = toErrorMessage(e)
+  } finally {
+    revokingCertificateId.value = null
+  }
 }
 
 async function handleRevertCaps() {
@@ -139,29 +204,36 @@ async function handleRevertCaps() {
 interface AgentSettings {
   mesh?: { start_disabled?: boolean }
   autostart?: { enabled?: boolean }
+  ui?: { start_minimized?: boolean }
 }
 
 onMounted(async () => {
+  // Restore saved protocol policy
+  const storedPolicy = localStorage.getItem('midori_protocol_policy')
+  if (storedPolicy) {
+    selectedProtocolPolicy.value = storedPolicy
+  }
+
+  await vpn.fetchServers(true)
+  await loadCertificates()
+  const selected = protocolOptions.value.find((option) => option.value === selectedProtocolPolicy.value)
+  if (!selected?.available && !vpn.connected) {
+    selectedProtocolPolicy.value = 'smart_auto'
+    saveProtocolPolicy()
+  }
+
   // Autostart status comes from the OS (XDG autostart file presence).
   try {
-    autostart.value = await invoke<boolean>('autostart_is_enabled')
+    autostart.value = await invokePlatform<boolean>('autostart_is_enabled')
   } catch (e) {
     autostartError.value = toErrorMessage(e)
   }
   // Mesh boot preference comes from the agent settings store.
   try {
     const s = await agent.settings.get() as AgentSettings
-    meshAutoStart.value = !(s?.mesh?.start_disabled ?? false)
+    startMinimized.value = s?.ui?.start_minimized ?? false
   } catch (e) {
-    meshSettingsError.value = toErrorMessage(e)
-  }
-  try {
-    const snapshot = await agent.status()
-    tokenStoreLabel.value = snapshot.security?.token_store ?? 'unknown'
-    tokenStoreDegraded.value = snapshot.security?.token_store_degraded ?? true
-  } catch {
-    tokenStoreLabel.value = 'unknown'
-    tokenStoreDegraded.value = true
+    uiSettingsError.value = toErrorMessage(e)
   }
 })
 
@@ -169,24 +241,24 @@ async function toggleAutostart() {
   const next = !autostart.value
   autostartError.value = null
   try {
-    await invoke('autostart_set', { enabled: next })
+    await invokePlatform('autostart_set', { enabled: next })
     autostart.value = next
   } catch (e) {
     autostartError.value = toErrorMessage(e)
   }
 }
 
-async function toggleMeshAutoStart() {
-  const next = !meshAutoStart.value
-  meshSettingsError.value = null
+async function toggleStartMinimized() {
+  const next = !startMinimized.value
+  uiSettingsError.value = null
   try {
     await agent.settings.put({
-      mesh: { start_disabled: !next },
       autostart: { enabled: autostart.value },
+      ui: { start_minimized: next },
     })
-    meshAutoStart.value = next
+    startMinimized.value = next
   } catch (e) {
-    meshSettingsError.value = toErrorMessage(e)
+    uiSettingsError.value = toErrorMessage(e)
   }
 }
 </script>
@@ -208,4 +280,44 @@ async function toggleMeshAutoStart() {
 .select-field:focus {
   border-color: var(--midori-500);
 }
+.select-field option:disabled { color: var(--muted-2); }
+.availability-hint {
+  color: #b45309;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+}
+.nested-setting {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.certificate-hint { margin-bottom: 12px; }
+.certificate-list { display: flex; flex-direction: column; gap: 10px; }
+.certificate-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+.certificate-copy { min-width: 0; }
+.certificate-name { color: var(--ink); font-size: 13px; overflow-wrap: anywhere; }
+.current-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--midori-500) 14%, transparent);
+  color: var(--midori-500);
+  font-size: 10px;
+  font-weight: 700;
+}
+.certificate-revoke { flex: 0 0 auto; }
+.certificate-message { margin-top: 10px; }
+.success-message { color: var(--midori-500); font-size: 12px; }
+.setting-blocked-hint { margin-top: 8px; color: var(--muted); font-size: 11.5px; line-height: 1.4; }
 </style>

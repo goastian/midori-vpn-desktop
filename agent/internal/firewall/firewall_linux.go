@@ -25,12 +25,16 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/goastian/midorivpn-agent/internal/sysstate"
+	"golang.org/x/sys/unix"
 )
 
 const ManagedTag = "midorivpn-managed"
+
+var unsafeScopeName = regexp.MustCompile(`[^a-z0-9_]+`)
 
 type Scope struct {
 	Name              string
@@ -73,7 +77,7 @@ func findExe(name string) string {
 }
 
 // Detect returns the first available firewall backend on $PATH or common sbin
-// directories (the agent may run with a restricted PATH from Tauri).
+// directories (the agent may run with a restricted desktop-session PATH).
 func Detect() Backend {
 	if fwCmd := findExe("firewall-cmd"); fwCmd != "" {
 		// Verify the daemon is actually running, not just installed.
@@ -105,7 +109,15 @@ func Detect() Backend {
 // RevertAll() can remove the rules on agent shutdown.
 func Allow(ctx context.Context, scope Scope) error {
 	scope = normalizeScope(scope)
-	backend := Detect()
+	backend := BackendNone
+	if scope.Direct && findExe("nft") != "" {
+		// A capable agent can manage its private nftables table directly. Do not
+		// probe firewalld/ufw first: even read-only status commands may invoke a
+		// desktop PolicyKit agent and create a redundant password dialog.
+		backend = BackendNftables
+	} else {
+		backend = Detect()
+	}
 	slog.Info("firewall: Allow called", "direct", scope.Direct, "detected_backend", backend)
 	// When the caller has CAP_NET_ADMIN it can write nft rules directly without
 	// going through firewalld or ufw's D-Bus interfaces (which require polkit
@@ -153,7 +165,12 @@ func Allow(ctx context.Context, scope Scope) error {
 // targets nftables directly (no polkit prompt required when CAP_NET_ADMIN
 // is held), mirroring the same bypass used in Allow.
 func Cleanup(ctx context.Context, wgIface string, direct bool) error {
-	backend := Detect()
+	backend := BackendNone
+	if direct && findExe("nft") != "" {
+		backend = BackendNftables
+	} else {
+		backend = Detect()
+	}
 	slog.Info("firewall: Cleanup called", "direct", direct, "detected_backend", backend)
 	if direct && (backend == BackendFirewalld || backend == BackendUFW) {
 		if findExe("nft") != "" {
@@ -449,8 +466,7 @@ func nftTableName(name string) string {
 
 func sanitizeName(name string) string {
 	name = strings.ToLower(name)
-	re := regexp.MustCompile(`[^a-z0-9_]+`)
-	name = re.ReplaceAllString(name, "_")
+	name = unsafeScopeName.ReplaceAllString(name, "_")
 	name = strings.Trim(name, "_")
 	if name == "" {
 		return "default"
@@ -464,6 +480,12 @@ func run(ctx context.Context, name string, args ...string) error {
 		return fmt.Errorf("%s: command not found", name)
 	}
 	cmd := exec.CommandContext(ctx, exe, args...)
+	if name == "nft" {
+		if err := setNetAdminInheritable(); err != nil {
+			return fmt.Errorf("prepare nft network capability: %w", err)
+		}
+		cmd.SysProcAttr = &syscall.SysProcAttr{AmbientCaps: []uintptr{unix.CAP_NET_ADMIN}}
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%s %s: %w (%s)", name, strings.Join(args, " "),
@@ -471,4 +493,18 @@ func run(ctx context.Context, name string, args ...string) error {
 	}
 	slog.Debug("firewall cmd", "cmd", name, "args", args)
 	return nil
+}
+
+// Executing an ordinary binary clears a non-root process's effective file
+// capabilities. Put CAP_NET_ADMIN in the inheritable set so Go can raise it as
+// an ambient capability only for the nft child process.
+func setNetAdminInheritable() error {
+	var header unix.CapUserHeader
+	header.Version = unix.LINUX_CAPABILITY_VERSION_3
+	var data [2]unix.CapUserData
+	if err := unix.Capget(&header, &data[0]); err != nil {
+		return err
+	}
+	data[0].Inheritable |= 1 << unix.CAP_NET_ADMIN
+	return unix.Capset(&header, &data[0])
 }
