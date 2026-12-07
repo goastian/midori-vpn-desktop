@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/coder/websocket v1.8.15
 	github.com/godbus/dbus/v5 v5.2.4
-	github.com/lestrrat-go/jwx/v3 v3.4.0
+	github.com/lestrrat-go/jwx/v3 v3.5.1
 	github.com/quic-go/masque-go v0.5.0
 	github.com/quic-go/quic-go v0.62.0
 	github.com/yosida95/uritemplate/v3 v3.0.2
