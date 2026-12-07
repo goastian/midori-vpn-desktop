@@ -6,8 +6,8 @@ require (
 	github.com/coder/websocket v1.8.15
 	github.com/godbus/dbus/v5 v5.2.4
 	github.com/lestrrat-go/jwx/v3 v3.4.0
-	github.com/quic-go/masque-go v0.5.0
-	github.com/quic-go/quic-go v0.62.0
+	github.com/quic-go/masque-go v0.6.0
+	github.com/quic-go/quic-go v0.63.0
 	github.com/yosida95/uritemplate/v3 v3.0.2
 	golang.org/x/crypto v0.59.0
 	golang.org/x/sys v0.50.0
